@@ -19,7 +19,7 @@ import (
 // the inherited descriptor 3. Git runs helpers as a shell command, so the read
 // happens on a pipe the parent fills: the token never enters a URL, argv, the
 // environment, or any file Git writes.
-const credentialHelper = `!f() { read -r _ignored; IFS= read -r p <&3; printf 'username=x-access-token\npassword=%s\n' "$p"; }; f`
+const credentialHelper = `!f() { [ "$1" = get ] || return 0; read -r _ignored; IFS= read -r p <&3; printf 'username=x-access-token\npassword=%s\n' "$p"; }; f`
 
 // Clone materialises a working copy of one branch at dir. A valid existing clone
 // is reused; an empty directory is cloned; anything else belongs to the user and
@@ -86,7 +86,7 @@ func IndexedObjects(ctx context.Context, dir, remote, branch string, head domain
 	if head == "" || local.HasObject(ctx, string(head)) {
 		return local
 	}
-	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	fetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := FetchCommit(fetchCtx, dir, remote, head, token); err != nil {
 		return local
@@ -148,6 +148,10 @@ func RemoteHead(ctx context.Context, dir, remote, branch, token string) (domain.
 	if err := validateBranch(branch); err != nil {
 		return "", err
 	}
+	ctx, err := withNetworkProxy(ctx, remote)
+	if err != nil {
+		return "", err
+	}
 	ref := "refs/heads/" + branch
 	args := []string{"ls-remote", "--refs", "--exit-code", "--", remote, ref}
 	if token != "" {
@@ -176,6 +180,10 @@ func FetchCommit(ctx context.Context, dir, remote string, head domain.Repository
 	if err := validateID(string(head)); err != nil {
 		return err
 	}
+	ctx, err := withNetworkProxy(ctx, remote)
+	if err != nil {
+		return err
+	}
 	args := []string{"fetch", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--", remote, string(head)}
 	if token != "" {
 		args = append([]string{"-c", "credential.helper=", "-c", "credential.helper=" + credentialHelper}, args...)
@@ -195,6 +203,7 @@ func runCredentialed(ctx context.Context, dir, token string, args ...string) (st
 
 func runCredentialedOutput(ctx context.Context, dir, token string, stdout io.Writer, args ...string) (string, error) {
 	cmd := command(ctx, dir, args...)
+	configureProcessGroup(cmd)
 	cmd.Stdout = stdout
 	if token != "" {
 		read, write, err := os.Pipe()

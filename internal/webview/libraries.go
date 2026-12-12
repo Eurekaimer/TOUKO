@@ -425,6 +425,13 @@ func (m *workspaceSet) libraryAPI(w http.ResponseWriter, r *http.Request, id, re
 			return
 		}
 		m.libraryUpload(w, r, id)
+	case "api/webp/estimate":
+		if r.Method != "POST" {
+			w.Header().Set("Allow", "POST")
+			m.root.fail(w, 405, "usage", "method not allowed")
+			return
+		}
+		m.root.result(m.root.estimateWebP)(w, r)
 	default:
 		m.root.fail(w, 404, "usage", "unknown library endpoint")
 	}

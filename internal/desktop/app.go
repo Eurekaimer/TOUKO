@@ -62,6 +62,7 @@ func Run(stateDir string, port int, output io.Writer) (err error) {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return nil
 	}
+	inheritGitProxy()
 	// MyGo owns OS signal handling and its native quit event loop.
 	ctx, cancelRequests := context.WithCancel(context.Background())
 	defer cancelRequests()

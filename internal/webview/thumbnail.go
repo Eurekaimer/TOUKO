@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"sync"
@@ -24,13 +25,29 @@ import (
 
 const thumbSide = 480
 
+// Local SSD reads of ordinary gallery images (<2 MiB, or <4 MiB for already
+// compressed WebP) finish in a few milliseconds with zero CPU, whereas WASM
+// WebP transcoding costs ~0.5-1.5s per image. Only thumbnail genuinely huge
+// assets so local browsing stays instantaneous.
+var (
+	thumbnailMinBytes     int64 = 2 << 20
+	thumbnailWebPMinBytes int64 = 4 << 20
+	thumbnailMinSide            = 1600
+)
+
 func (snap *imageSnapshot) canThumbnail() bool {
 	o := snap.asset.Object
-	return o.MIME != "image/gif" && o.Size > 48<<10 && max(o.Width, o.Height) > thumbSide
+	if o.MIME == "image/gif" || max(o.Width, o.Height) <= thumbnailMinSide {
+		return false
+	}
+	if o.MIME == "image/webp" {
+		return o.Size > thumbnailWebPMinBytes
+	}
+	return o.Size > thumbnailMinBytes
 }
 
 // Bound peak decoder memory across workspaces as well as deduplicating each key.
-var thumbnailSlots = make(chan struct{}, 2)
+var thumbnailSlots = make(chan struct{}, max(2, min(4, runtime.NumCPU())))
 
 type thumbnailFlights struct {
 	mu       sync.Mutex

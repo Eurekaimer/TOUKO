@@ -30,7 +30,17 @@ func noisyImage(w, h int) *image.RGBA {
 	return img
 }
 
+func withSmallThumbnailThreshold(t *testing.T) {
+	t.Helper()
+	oldBytes, oldWebP, oldSide := thumbnailMinBytes, thumbnailWebPMinBytes, thumbnailMinSide
+	thumbnailMinBytes, thumbnailWebPMinBytes, thumbnailMinSide = 48<<10, 48<<10, thumbSide
+	t.Cleanup(func() {
+		thumbnailMinBytes, thumbnailWebPMinBytes, thumbnailMinSide = oldBytes, oldWebP, oldSide
+	})
+}
+
 func TestThumbnailConcurrentRemoteCache(t *testing.T) {
+	withSmallThumbnailThreshold(t)
 	f := newFixture(t)
 	f.setup()
 	var buf bytes.Buffer
@@ -95,6 +105,20 @@ func TestThumbnailConcurrentRemoteCache(t *testing.T) {
 }
 
 func TestThumbnailStagedFormatsAndFallback(t *testing.T) {
+	t.Run("ordinary local webp bypasses wasm transcoding", func(t *testing.T) {
+		f := newFixture(t)
+		f.setup()
+		var wp bytes.Buffer
+		if err := webp.Encode(&wp, noisyImage(800, 600), webp.Options{Quality: 85}); err != nil {
+			t.Fatal(err)
+		}
+		asset := uploadImage(t, f, wp.Bytes(), nil).Asset
+		out := f.request("GET", "/api/assets/"+asset.ID.String()+"/image?variant=thumb", nil, 200)
+		if !bytes.Equal(out.Body.Bytes(), wp.Bytes()) || out.Header().Get("Content-Type") != "image/webp" {
+			t.Fatal("ordinary webp image should stream directly without re-encoding")
+		}
+	})
+	withSmallThumbnailThreshold(t)
 	f := newFixture(t)
 	f.setup()
 	portrait := noisyImage(300, 600)

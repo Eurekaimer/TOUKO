@@ -2192,18 +2192,25 @@ function convertibleToWebP(file) {
     /\.(png|jpe?g)$/i.test(file.name)
   );
 }
+let uploadEstimateController = null;
 function clearUploadEstimates() {
   uploadEstimateSequence++;
+  if (uploadEstimateController) {
+    uploadEstimateController.abort();
+    uploadEstimateController = null;
+  }
   uploadEstimates = new Map();
 }
 function webpQuality() {
   const value = Number($("upload-webp-quality").value);
   return Number.isFinite(value) ? Math.max(1, Math.min(100, Math.round(value))) : 85;
 }
-function estimatePrefix() {
-  if (view?.kind === "library") return viewPrefix;
-  const member = firstUsableMember();
-  return member ? `/w/${member.id}` : "";
+function estimateTarget() {
+  if (!view) return null;
+  if (view.kind === "library") {
+    return viewPrefix ? { prefix: viewPrefix, csrf: view.csrf } : null;
+  }
+  return { prefix: viewPrefix, csrf: view.csrf };
 }
 function savedLabel(estimate) {
   if (estimate.estimated_bytes >= estimate.original_bytes) return "体积不变，保留原图";
@@ -2213,14 +2220,18 @@ function savedLabel(estimate) {
 async function estimateUploads() {
   const quality = webpQuality();
   const sequence = ++uploadEstimateSequence;
+  if (uploadEstimateController) {
+    uploadEstimateController.abort();
+    uploadEstimateController = null;
+  }
   const enabled = $("upload-webp").checked;
   if (!enabled) {
     uploadEstimates = new Map();
     renderUploadFiles();
     return;
   }
-  const prefix = estimatePrefix();
-  if (!prefix) {
+  const target = estimateTarget();
+  if (!target) {
     renderUploadFiles();
     return;
   }
@@ -2228,27 +2239,42 @@ async function estimateUploads() {
     ({ file }) => convertibleToWebP(file) && !uploadEstimates.has(file),
   );
   renderUploadFiles();
-  for (const { file } of pending) {
-    if (sequence !== uploadEstimateSequence) return;
-    const data = new FormData();
-    data.append("image", file, file.name);
-    data.append("quality", String(quality));
-    try {
-      const response = await fetch(apiURL("webp/estimate", prefix), {
-        method: "POST",
-        headers: { "X-Touko-CSRF": view.csrf },
-        body: data,
-      });
-      if (sequence !== uploadEstimateSequence) return;
-      if (!response.ok) continue;
-      const body = await response.json().catch(() => null);
-      if (!body || typeof body.estimated_bytes !== "number") continue;
-      uploadEstimates.set(file, body);
-      renderUploadFiles();
-    } catch {
-      // A failed estimate only hides the hint; the upload itself still works.
+  if (!pending.length) return;
+  const controller = new AbortController();
+  uploadEstimateController = controller;
+  let cursor = 0;
+  const workers = Math.min(3, pending.length);
+  const runWorker = async () => {
+    while (cursor < pending.length) {
+      if (sequence !== uploadEstimateSequence || controller.signal.aborted) return;
+      const { file } = pending[cursor++];
+      const data = new FormData();
+      data.append("image", file, file.name);
+      data.append("quality", String(quality));
+      try {
+        const response = await fetch(apiURL("webp/estimate", target.prefix), {
+          method: "POST",
+          headers: { "X-Touko-CSRF": target.csrf },
+          body: data,
+          signal: controller.signal,
+        });
+        if (sequence !== uploadEstimateSequence || controller.signal.aborted) return;
+        const body = await response.json().catch(() => null);
+        if (!response.ok || !body || typeof body.estimated_bytes !== "number") {
+          uploadEstimates.set(file, { failed: true });
+        } else {
+          uploadEstimates.set(file, body);
+        }
+        renderUploadFiles();
+      } catch (err) {
+        if (err?.name === "AbortError" || sequence !== uploadEstimateSequence) return;
+        uploadEstimates.set(file, { failed: true });
+        renderUploadFiles();
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: workers }, () => runWorker()));
+  if (uploadEstimateController === controller) uploadEstimateController = null;
 }
 function showUploadImage(index) {
   if (busy || readingFiles) return;
@@ -2307,9 +2333,11 @@ function renderUploadFiles() {
     meta.textContent = bytes(file.size);
     if (webp && convertibleToWebP(file)) {
       const estimate = uploadEstimates.get(file);
-      meta.textContent = estimate
-        ? `${bytes(file.size)} → 预计 ${bytes(estimate.estimated_bytes)}（${savedLabel(estimate)}）`
-        : `${bytes(file.size)} · 正在预估转换后体积…`;
+      meta.textContent = !estimate
+        ? `${bytes(file.size)} · 正在预估转换后体积…`
+        : estimate.failed
+          ? `${bytes(file.size)} · 暂无法预估（上传时仍会转换）`
+          : `${bytes(file.size)} → 预计 ${bytes(estimate.estimated_bytes)}（${savedLabel(estimate)}）`;
     }
   });
   const originalTotal = uploadFiles.reduce((total, { file }) => total + file.size, 0);
@@ -2317,7 +2345,10 @@ function renderUploadFiles() {
   const estimatedAll =
     webp &&
     convertible.length > 0 &&
-    convertible.every(({ file }) => uploadEstimates.has(file));
+    convertible.every(({ file }) => {
+      const e = uploadEstimates.get(file);
+      return e && !e.failed && typeof e.estimated_bytes === "number";
+    });
   const projected = estimatedAll
     ? uploadFiles.reduce(
         (total, { file }) =>
