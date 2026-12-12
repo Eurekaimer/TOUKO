@@ -13,7 +13,7 @@
   <a href="https://github.com/Eurekaimer/TOUKO/releases"><img src="https://img.shields.io/github/v/release/Eurekaimer/TOUKO?display_name=tag" alt="Release" /></a>
   <img src="https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.27+" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" /></a>
-  <a href="https://github.com/egoist/mygo?tab=readme-ov-file#awesome-mygo"><img src="https://img.shields.io/badge/Awesome-MyGo-00ADD8" alt="Awesome MyGo" /></a>
+  <a href="https://awesomemygo.dev/apps/touko"><img src="https://awesomemygo.dev/badge.svg" alt="Listed on Awesome MyGo" height="20" /></a>
 </p>
 
 <p align="center">
