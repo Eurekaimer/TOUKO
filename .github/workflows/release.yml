@@ -3,22 +3,49 @@ name: Release
 on:
   push:
     tags: ['v*']
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
-      tag:
-        description: Existing stable version tag (vMAJOR.MINOR.PATCH)
+      action:
+        description: Workflow action (cleanup-assets defaults to dry-run; build-release builds a draft release for tag)
         required: true
+        type: choice
+        default: cleanup-assets
+        options:
+          - cleanup-assets
+          - build-release
+      tag:
+        description: Existing release tag for build-release (vMAJOR.MINOR.PATCH, -alpha.*, or -beta.*)
+        required: false
         type: string
+      channel:
+        description: Release channel for cleanup-assets
+        required: false
+        type: choice
+        default: all
+        options:
+          - all
+          - stable
+          - alpha
+          - beta
+      dry_run:
+        description: Preview asset cleanup without deleting anything (recommended for first run)
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
   resolve:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.action == 'build-release')
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.source.outputs.version }}
       commit: ${{ steps.source.outputs.commit }}
+      prerelease: ${{ steps.source.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -29,10 +56,15 @@ jobs:
           RELEASE_VERSION: ${{ inputs.tag || github.ref_name }}
         shell: bash
         run: |
-          [[ "$RELEASE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$RELEASE_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta)(\.[0-9A-Za-z-]+)*)?$ ]]
           commit=$(git rev-parse --verify "refs/tags/$RELEASE_VERSION^{commit}")
+          prerelease=false
+          if [[ "$RELEASE_VERSION" == *-alpha* || "$RELEASE_VERSION" == *-beta* ]]; then
+            prerelease=true
+          fi
           echo "version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
   verify:
     needs: resolve
@@ -109,6 +141,59 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
-        run: >-
-          gh release create "$RELEASE_VERSION" dist/*.tar.gz dist/*.zip dist/*.sha256
-          --verify-tag --draft --title "TOUKO $RELEASE_VERSION" --generate-notes
+          IS_PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
+        run: |
+          args=(
+            release create "$RELEASE_VERSION"
+            dist/*.tar.gz dist/*.zip dist/*.sha256
+            --verify-tag --draft
+            --title "TOUKO $RELEASE_VERSION"
+            --generate-notes
+          )
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"
+
+  cleanup-release-assets:
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.action == 'cleanup-assets')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: release-assets-cleanup-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Clean up old release assets (keep latest per channel)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUBLISHED_TAG: ${{ github.event.release.tag_name }}
+          INPUT_CHANNEL: ${{ inputs.channel || 'all' }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          VAR_DRY_RUN: ${{ vars.RELEASE_CLEANUP_DRY_RUN }}
+        shell: bash
+        run: |
+          args=(scripts/cleanup-release-assets.py --repo "$GH_REPO")
+          if [[ "$EVENT_NAME" == "release" ]]; then
+            args+=(--expected-tag "$PUBLISHED_TAG")
+            if [[ "$VAR_DRY_RUN" == "true" ]]; then
+              args+=(--dry-run)
+            else
+              args+=(--execute)
+            fi
+          else
+            args+=(--channel "$INPUT_CHANNEL")
+            if [[ "$INPUT_DRY_RUN" == "false" ]]; then
+              args+=(--execute)
+            else
+              args+=(--dry-run)
+            fi
+          fi
+          python3 "${args[@]}"

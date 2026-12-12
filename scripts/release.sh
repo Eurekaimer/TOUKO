@@ -14,8 +14,8 @@ if (( $# < 2 || $# > 3 )); then
 fi
 version=$1
 commit=$2
-if [[ ! $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || ! $commit =~ ^[0-9a-f]{40}$ ]]; then
-    echo 'Expected a stable vMAJOR.MINOR.PATCH version and full lowercase Git commit.' >&2
+if [[ ! $version =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta)(\.[0-9A-Za-z-]+)*)?$ || ! $commit =~ ^[0-9a-f]{40}$ ]]; then
+    echo 'Expected a vMAJOR.MINOR.PATCH (or -alpha/-beta SemVer) version and full lowercase Git commit.' >&2
     exit 2
 fi
 
