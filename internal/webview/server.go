@@ -37,6 +37,7 @@ type Server struct {
 	// Queue this server's state operations; the filesystem lock still rejects
 	// competing CLI processes. Original-image streaming runs outside this gate.
 	workMu       sync.Mutex
+	publish      *publishManager
 	apiOnce      sync.Once
 	apiMux       http.ServeMux
 	openerMu     sync.RWMutex
@@ -107,7 +108,7 @@ func newServer(service *app.Service, token, origin string) (*Server, error) {
 	if service.NewCloudflare == nil {
 		service.NewCloudflare = app.NewCloudflareMirror
 	}
-	return &Server{service: service, token: token, origin: origin, host: u.Host, csrf: hex.EncodeToString(nonce[:])}, nil
+	return &Server{service: service, token: token, origin: origin, host: u.Host, csrf: hex.EncodeToString(nonce[:]), publish: newPublishManager()}, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

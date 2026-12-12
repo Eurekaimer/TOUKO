@@ -99,6 +99,7 @@ func (h *Host) OpenAssetByRequestPath(ctx context.Context, rawPath string) error
 func (h *Host) BeginShutdown() {
 	h.beginOnce.Do(func() {
 		h.cancel()
+		h.workspaces.cancelPublishes()
 		h.server.SetKeepAlivesEnabled(false)
 	})
 }

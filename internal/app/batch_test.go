@@ -12,6 +12,7 @@ import (
 	"os"
 	"reflect"
 	"sort"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Eurekaimer/TOUKO/internal/domain"
@@ -21,12 +22,11 @@ import (
 
 type batchBlobFault struct {
 	repository.Git
-	blobs int
+	blobs atomic.Int64
 }
 
 func (f *batchBlobFault) CreateBlob(ctx context.Context, reader io.Reader, size int64) (repository.BlobID, error) {
-	f.blobs++
-	if f.blobs == 63 {
+	if f.blobs.Add(1) == 63 {
 		return "", errPublicationFault
 	}
 	return f.Git.CreateBlob(ctx, reader, size)

@@ -34,6 +34,15 @@ func stagedChanges(st index.State) domain.ChangeSet {
 }
 
 func (s *Service) Commit(ctx context.Context, r repository.Git, message string) (CommitResult, error) {
+	ReportPublishProgress(ctx, PublishProgress{Phase: "preparing"})
+	result, err := s.commit(ctx, r, message)
+	if err == nil {
+		ReportPublishProgress(ctx, PublishProgress{Phase: "done"})
+	}
+	return result, err
+}
+
+func (s *Service) commit(ctx context.Context, r repository.Git, message string) (CommitResult, error) {
 	unlock, err := s.Lock(ctx)
 	if err != nil {
 		return CommitResult{}, err
@@ -81,29 +90,60 @@ func (s *Service) Commit(ctx context.Context, r repository.Git, message string) 
 			return CommitResult{}, err
 		}
 	}
+	batch := &publishBatch{progress: PublishProgress{Phase: "github_blobs", Total: len(plan.NewObjects)}}
 	for _, p := range plan.NewObjects {
+		batch.progress.BytesTotal += p.Object.Size
+	}
+	for _, p := range plan.NewObjects {
+		batch.item(ctx, plan.FinalAssets[p.AssetID], p.Path, "queued", "")
+	}
+	objectBlobs := make([]repository.BlobID, len(plan.NewObjects))
+	if err = parallelPublish(ctx, len(plan.NewObjects), func(ctx context.Context, i int) error {
+		p := plan.NewObjects[i]
+		asset := plan.FinalAssets[p.AssetID]
+		batch.item(ctx, asset, p.Path, "uploading", "")
 		blob, err := s.uploadStaged(ctx, r, p)
 		if err != nil {
-			return CommitResult{}, err
+			batch.item(ctx, asset, p.Path, "failed", "")
+			return err
 		}
+		objectBlobs[i] = blob
+		batch.item(ctx, asset, p.Path, "done", "")
+		return nil
+	}); err != nil {
+		return CommitResult{}, err
+	}
+	for i, p := range plan.NewObjects {
+		blob := objectBlobs[i]
 		blobs[p.Path] = blob
 		changes = append(changes, repository.TreeChange{Path: p.Path, Blob: &blob})
 	}
-	for _, write := range plan.MetadataWrites {
+	metadata := batch.progress
+	metadata.Phase = "github_meta"
+	ReportPublishProgress(ctx, metadata)
+	metaBlobs := make([]repository.BlobID, len(plan.MetadataWrites))
+	if err = parallelPublish(ctx, len(plan.MetadataWrites), func(ctx context.Context, i int) error {
+		write := plan.MetadataWrites[i]
 		blob, err := r.CreateBlob(ctx, bytes.NewReader(write.Data), int64(len(write.Data)))
-		if err != nil {
-			return CommitResult{}, err
-		}
+		metaBlobs[i] = blob
+		return err
+	}); err != nil {
+		return CommitResult{}, err
+	}
+	for i, write := range plan.MetadataWrites {
+		blob := metaBlobs[i]
 		blobs[write.Path] = blob
 		changes = append(changes, repository.TreeChange{Path: write.Path, Blob: &blob})
 	}
 	for _, path := range plan.Deletions {
 		changes = append(changes, repository.TreeChange{Path: path})
 	}
+	ReportPublishProgress(ctx, PublishProgress{Phase: "github_finalize", Message: "creating tree"})
 	tree, err := r.CreateTree(ctx, base.Tree, changes)
 	if err != nil {
 		return CommitResult{}, err
 	}
+	ReportPublishProgress(ctx, PublishProgress{Phase: "github_finalize", Message: "creating commit"})
 	candidate, err := r.CreateCommit(ctx, tree, base.Head, message)
 	if err != nil {
 		return CommitResult{}, err
@@ -295,6 +335,7 @@ func (s *Service) publishJournal(ctx context.Context, r repository.Git, st index
 // assumed to be a non-fast-forward alone.
 func (s *Service) publish(ctx context.Context, r repository.Git, st index.State, candidate repository.Snapshot, publishedBlobs map[string]repository.BlobID) (SyncResult, error) {
 	p := st.Publication
+	ReportPublishProgress(ctx, PublishProgress{Phase: "github_finalize", Message: "updating ref"})
 	if err := r.UpdateRef(ctx, p.BaseHead, p.CandidateHead); err != nil {
 		head, published, readErr := publicationRelation(ctx, r, p)
 		if readErr != nil {
@@ -312,6 +353,7 @@ func (s *Service) publish(ctx context.Context, r repository.Git, st index.State,
 		}
 		return SyncResult{}, err
 	}
+	ReportPublishProgress(ctx, PublishProgress{Phase: "github_finalize", Message: "ref updated"})
 	return s.finalizeSnapshot(ctx, r, st, candidate, publishedBlobs)
 }
 

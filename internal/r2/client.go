@@ -98,6 +98,9 @@ type PutOptions struct {
 	RepositoryID domain.RepositoryID
 	SourceID     string
 	IfMatch      string
+	// TrustPutResponse is for prepublication; existing reconciliation retains
+	// its strict read-back check. A later URL lookup still verifies with HEAD.
+	TrustPutResponse bool
 	// BlobSHA is the Git blob identity of the uploaded bytes. It is optional
 	// for an object with a content hash (where the digest is the stronger
 	// proof) and required for a hashless object, which otherwise has no
@@ -120,10 +123,22 @@ type Client struct {
 
 var _ Mirror = (*Client)(nil)
 
+var sharedTransport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.ForceAttemptHTTP2 = true
+	t.MaxIdleConns = 64
+	t.MaxIdleConnsPerHost = 32
+	t.MaxConnsPerHost = 32
+	t.IdleConnTimeout = 90 * time.Second
+	t.WriteBufferSize = 128 << 10
+	t.ReadBufferSize = 64 << 10
+	return t
+}()
+
 // New builds a client with the production HTTP transport. The endpoint must be
 // an absolute HTTPS URL; there is no insecure option.
 func New(cfg Config, accessKeyID, secretAccessKey string) (*Client, error) {
-	return NewWithClient(cfg, accessKeyID, secretAccessKey, &http.Client{})
+	return NewWithClient(cfg, accessKeyID, secretAccessKey, &http.Client{Transport: sharedTransport})
 }
 
 // NewWithClient builds a client around a copy of the supplied HTTP client. The
@@ -246,6 +261,12 @@ func (c *Client) PutObject(ctx context.Context, key string, body io.ReadSeeker, 
 		return "", classify("put", key, err)
 	}
 	etag := normalizedETag(aws.ToString(output.ETag))
+	if opts.TrustPutResponse {
+		if !validETag(etag) {
+			return "", &Error{Op: "put", Key: key, Code: "object_conflict", Cause: errors.New("uploaded object has no valid ETag")}
+		}
+		return etag, nil
+	}
 
 	// A successful HTTP response is not sufficient evidence: read the object
 	// back and require the bytes description and ownership metadata to match.

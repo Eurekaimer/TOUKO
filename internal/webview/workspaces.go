@@ -244,6 +244,17 @@ func (m *workspaceSet) serveLibraryImage(w http.ResponseWriter, r *http.Request)
 	return true
 }
 
+func (m *workspaceSet) cancelPublishes() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, server := range m.servers {
+		server.publish.mu.Lock()
+		server.publish.closed = true
+		server.publish.cancel()
+		server.publish.mu.Unlock()
+	}
+}
+
 // close runs after the Host has joined all requests. The caller still owns the
 // original Service; only the extra workspaces opened by this server are closed.
 func (m *workspaceSet) close() error {
@@ -251,6 +262,7 @@ func (m *workspaceSet) close() error {
 	defer m.mu.Unlock()
 	var result error
 	for id, server := range m.servers {
+		server.publish.close()
 		if id != "default" {
 			result = errors.Join(result, server.service.Close())
 			delete(m.servers, id)

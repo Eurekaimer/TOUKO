@@ -141,7 +141,23 @@ func (s *Server) registerAPI() {
 	route("/api/repo", nil, write(s.selectRepository))
 	route("/api/upload", nil, write(s.upload))
 	route("/api/import", nil, write(s.importAssets))
-	route("/api/commit", nil, write(s.commitAssets))
+	commitJSON := write(s.commitAssets)
+	route("/api/commit", nil, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept") == "application/x-ndjson" {
+			s.streamCommit(w, r)
+			return
+		}
+		commitJSON(w, r)
+	})
+	route("/api/publish/status", read(func(context.Context) (any, error) {
+		return s.publish.snapshot(s.workspaceID), nil
+	}), nil)
+	route("/api/publish/retry", nil, s.result(empty(func(context.Context) (any, error) {
+		if err := s.startPublish("", true); err != nil {
+			return nil, err
+		}
+		return s.publish.snapshot(s.workspaceID), nil
+	})))
 	route("/api/remove", nil, write(s.removeAssets))
 	route("/api/reset", nil, write(s.resetAssets))
 	route("/api/cloudflare/config", s.result(s.cloudflareConfig), write(s.cloudflareConfig))

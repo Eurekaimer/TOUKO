@@ -333,6 +333,43 @@ func (m *workspaceSet) serveLibrary(w http.ResponseWriter, r *http.Request) {
 
 func (m *workspaceSet) libraryAPI(w http.ResponseWriter, r *http.Request, id, rest string) {
 	switch rest {
+	case "api/publish/status", "api/publish/retry":
+		want := "GET"
+		if rest == "api/publish/retry" {
+			want = "POST"
+		}
+		if r.Method != want {
+			w.Header().Set("Allow", want)
+			m.root.fail(w, 405, "usage", "method not allowed")
+			return
+		}
+		if want == "POST" {
+			if err := decodeJSON(w, r, &struct{}{}); err != nil {
+				m.root.respondError(w, err)
+				return
+			}
+		}
+		library, err := m.libraryByID(id)
+		if err != nil {
+			m.root.respondError(w, err)
+			return
+		}
+		members := make([]BackgroundPublishStatus, 0, len(library.Workspaces))
+		for _, workspaceID := range library.Workspaces {
+			server, err := m.open(r.Context(), workspaceID, false)
+			if err != nil {
+				m.root.respondError(w, err)
+				return
+			}
+			if want == "POST" && server.publish.snapshot(workspaceID).State == "failed" {
+				if err := server.startPublish("", true); err != nil {
+					m.root.respondError(w, err)
+					return
+				}
+			}
+			members = append(members, server.publish.snapshot(workspaceID))
+		}
+		m.root.json(w, map[string]any{"members": members})
 	case "api/state":
 		if r.Method != "GET" && r.Method != "HEAD" {
 			w.Header().Set("Allow", "GET")

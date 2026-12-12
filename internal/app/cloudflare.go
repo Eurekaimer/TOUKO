@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -277,12 +278,174 @@ func (s *Service) cloudflareSyncLocked(ctx context.Context, r repository.Git, op
 	return cloudflareCompleted(result, cause, opts.DryRun)
 }
 
-// cloudflarePublication is the only automatic hook. It runs after a confirmed
-// GitHub publication has been saved; it mirrors only new Add paths from this
-// batch plus previously pending/deleted intents. publishedBlobs maps object
-// paths to the immutable blob this commit created from the staged payload; a
-// nil map (journal recovery) disables staged reuse. Errors never become commit
-// errors.
+// CloudflarePrePublish publishes staged additions without modifying the staging
+// journal. A Git blob digest gives hashless objects immutable byte identity too.
+func (s *Service) CloudflarePrePublish(ctx context.Context) (*CloudflareResult, map[string]string, error) {
+	cfg, err := s.CloudflareConfig(ctx)
+	if err != nil || !cfg.Enabled {
+		return nil, nil, ctx.Err()
+	}
+	location, err := s.Location(ctx)
+	if err != nil || location.Backend != "github" {
+		return nil, nil, ctx.Err()
+	}
+	if s.NewCloudflare == nil {
+		return nil, nil, nil
+	}
+	unlock, err := s.Lock(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer unlock()
+	st, err := s.Store.Load(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if st.Publication != nil || st.Manifest == nil {
+		return nil, nil, nil
+	}
+	assets := make(map[string]domain.Asset)
+	urls := make(map[string]string)
+	for _, c := range stagedChanges(st).Changes {
+		if c.Kind != domain.Add || c.Asset == nil {
+			continue
+		}
+		path := repository.ObjectPath(*c.Asset)
+		url, err := delivery.BuildCloudflareURL(cfg.PublicBaseURL, path)
+		if err != nil {
+			return nil, nil, err
+		}
+		assets[path] = *c.Asset
+		urls[c.AssetID.String()] = url
+	}
+	if len(assets) == 0 {
+		return nil, nil, nil
+	}
+	sourceID := cloudflareSourceID(location)
+	ledger, entries, err := s.cloudflareLedger(ctx, cfg, st.Manifest.ID, sourceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	mirror, err := s.cloudflareMirror(ctx, cfg)
+	if err != nil {
+		if cloudflareConfigCode(err) == cloudflareCodeCredentialsMissing {
+			return nil, nil, ctx.Err()
+		}
+		return nil, nil, err
+	}
+	keys := make([]string, 0, len(assets))
+	batch := &publishBatch{progress: PublishProgress{Phase: "cloudflare", Total: len(assets)}}
+	for key, asset := range assets {
+		keys = append(keys, key)
+		batch.progress.BytesTotal += asset.Object.Size
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		batch.item(ctx, assets[key], key, "queued", "")
+	}
+	type outcome struct {
+		entry  index.MirrorEntry
+		action string
+	}
+	results := make([]outcome, len(keys))
+	var ledgerMu sync.Mutex
+	err = parallelPublish(ctx, len(keys), func(ctx context.Context, i int) error {
+		key := keys[i]
+		asset := assets[key]
+		batch.item(ctx, asset, key, "uploading", "")
+		entry, action, err := s.cloudflarePrePublishObject(ctx, mirror, st.Manifest.ID, sourceID, key, asset)
+		if err != nil {
+			batch.item(ctx, asset, key, "failed", "")
+			return err
+		}
+		ledgerMu.Lock()
+		entries[key] = entry
+		ledger.Entries = cloudflareSortedEntries(entries)
+		err = index.SaveMirror(ctx, s.Dir, ledger)
+		ledgerMu.Unlock()
+		if err != nil {
+			batch.item(ctx, asset, key, "failed", "")
+			return err
+		}
+		results[i] = outcome{entry: entry, action: action}
+		batch.item(ctx, asset, key, "done", urls[asset.ID.String()])
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	result := cloudflareResultShell(false)
+	for i, key := range keys {
+		if results[i].entry.State == cloudflareSynced {
+			result.Items = append(result.Items, CloudflareItem{ObjectPath: key, Action: results[i].action, Status: "synced"})
+			if results[i].action == "skip" {
+				result.Skipped++
+			} else {
+				result.Uploaded++
+			}
+		}
+	}
+	result.Status = "synced"
+	return &result, urls, nil
+}
+
+func (s *Service) cloudflarePrePublishObject(ctx context.Context, mirror r2.Mirror, repositoryID domain.RepositoryID, sourceID, key string, asset domain.Asset) (index.MirrorEntry, string, error) {
+	file, err := os.Open(staging.PayloadPath(s.Dir, asset))
+	if err != nil {
+		return index.MirrorEntry{}, "", err
+	}
+	defer file.Close()
+	if !stagedPayloadReady(file, asset.Object.Size) {
+		return index.MirrorEntry{}, "", fmt.Errorf("%w: staged object %s", domain.ErrHashMismatch, key)
+	}
+	if err = ingest.VerifyHeader(ctx, file, asset.Object); err != nil {
+		return index.MirrorEntry{}, "", err
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return index.MirrorEntry{}, "", err
+	}
+	blobHash := sha1.New()
+	_, _ = fmt.Fprintf(blobHash, "blob %d\x00", asset.Object.Size)
+	reader := &stagedReader{ctx: ctx, source: io.LimitReader(file, asset.Object.Size+1)}
+	if asset.Object.HasHash() {
+		reader.digest = sha256.New()
+	}
+	n, err := io.Copy(blobHash, reader)
+	if err != nil {
+		return index.MirrorEntry{}, "", err
+	}
+	if n != asset.Object.Size || (reader.digest != nil && hex.EncodeToString(reader.digest.Sum(nil)) != asset.Object.Hash.String()) {
+		return index.MirrorEntry{}, "", fmt.Errorf("%w: staged object %s", domain.ErrHashMismatch, key)
+	}
+	blob := hex.EncodeToString(blobHash.Sum(nil))
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return index.MirrorEntry{}, "", err
+	}
+	opts := r2.PutOptions{Object: asset.Object, RepositoryID: repositoryID, SourceID: sourceID, BlobSHA: blob, TrustPutResponse: true}
+	etag, err := mirror.PutObject(ctx, key, file, opts)
+	action := "put"
+	if err != nil {
+		if cloudflareAdapterCode(err) != cloudflareCodePreconditionFailed {
+			return index.MirrorEntry{}, "", err
+		}
+		info, exists, headErr := mirror.HeadObject(ctx, key)
+		ref := cloudflareRef{object: asset.Object, entry: repository.GitEntry{SHA: blob}}
+		if headErr != nil {
+			return index.MirrorEntry{}, "", headErr
+		}
+		if !exists || !cloudflareObjectMatches(info, ref, repositoryID.String(), sourceID) {
+			return index.MirrorEntry{}, "", cloudflareDeliveryError(cloudflareCodeObjectConflict)
+		}
+		etag, action = info.ETag, "skip"
+	}
+	if !cloudflareValidETag(etag) {
+		return index.MirrorEntry{}, "", cloudflareDeliveryError(cloudflareCodeObjectConflict)
+	}
+	return index.MirrorEntry{Key: key, Object: asset.Object, Blob: blob, ETag: etag, State: cloudflareSynced}, action, nil
+}
+
+// After Git publication, reconcile additions and outstanding mirror intents.
+// Recovery has no publishedBlobs proof, so it cannot reuse hashless staging.
 func (s *Service) cloudflarePublication(ctx context.Context, r repository.Git, st index.State, snap repository.Snapshot, publishedBlobs map[string]repository.BlobID) *CloudflareResult {
 	if err := ctx.Err(); err != nil {
 		result := cloudflareInternalResult(cloudflareCodeCanceled)
@@ -348,6 +511,14 @@ func (s *Service) cloudflarePublication(ctx context.Context, r repository.Git, s
 		}
 	}
 	uploads := cloudflareUploadKeys(refs, candidates, entries, true)
+	for key := range candidates {
+		ref := refs[key]
+		entry, ok := entries[key]
+		if ok && entry.State == cloudflareSynced && entry.Object == ref.object &&
+			entry.Blob == ref.entry.SHA && cloudflareValidETag(entry.ETag) {
+			delete(uploads, key)
+		}
+	}
 	deletes := cloudflareDeleteKeys(refs, entries)
 	retained, err := s.retainedR2Keys(ctx, r, snap)
 	if err != nil {
@@ -1344,17 +1515,11 @@ func (r *cloudflareReconcile) failRemainingDeletes(keys []string, status, code s
 	}
 }
 
-// CloudflareURL requires a committed asset with a matching synced receipt and a
-// live HEAD confirmation. It never synthesizes a URL from a staged asset.
+// CloudflareURL requires a synced receipt and a live HEAD confirmation.
 func (s *Service) CloudflareURL(ctx context.Context, selector string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	unlock, err := s.Lock(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
 	cfg, err := s.CloudflareConfig(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -1385,17 +1550,16 @@ func (s *Service) CloudflareURL(ctx context.Context, selector string) (string, e
 		}
 		return "", cloudflareDeliveryError(cloudflareCodeCredentialsMissing)
 	}
-	id, err := domain.ResolveAsset(st.Assets, selector)
+	assets := union(st)
+	id, err := domain.ResolveAsset(assets, selector)
 	if err != nil {
-		if _, stagedErr := domain.ResolveAsset(union(st), selector); stagedErr == nil {
-			return "", cloudflareDeliveryError(cloudflareCodeNotPublished)
-		}
 		return "", err
 	}
-	asset := st.Assets[id]
+	asset := assets[id]
+	_, committed := st.Assets[id]
 	objectPath := repository.ObjectPath(asset)
 	sourceID := cloudflareSourceID(location)
-	ledger, entries, err := s.cloudflareLedger(ctx, cfg, st.Manifest.ID, sourceID)
+	_, entries, err := s.cloudflareLedger(ctx, cfg, st.Manifest.ID, sourceID)
 	if err != nil {
 		return "", cloudflareDeliveryError(cloudflareCodeMirrorStateInvalid)
 	}
@@ -1406,7 +1570,7 @@ func (s *Service) CloudflareURL(ctx context.Context, selector string) (string, e
 	// The receipt must describe the bytes currently published, not merely an
 	// equal-looking content description. For a hashless object the Git blob is
 	// the only identity, so a stale blob means the receipt is out of date.
-	if !cloudflareBlobCurrent(st.ImageBlobs, asset, entry) {
+	if (committed && !cloudflareBlobCurrent(st.ImageBlobs, asset, entry)) || (!committed && !cloudflareValidBlob(entry.Blob)) {
 		return "", cloudflareDeliveryError(cloudflareCodeNotSynced)
 	}
 	mirror, err := s.cloudflareMirror(ctx, cfg)
@@ -1416,15 +1580,11 @@ func (s *Service) CloudflareURL(ctx context.Context, selector string) (string, e
 	info, exists, err := mirror.HeadObject(ctx, objectPath)
 	if err != nil {
 		code := cloudflareAdapterCode(err)
-		if saveErr := s.cloudflareURLReceipt(ctx, ledger, entries, objectPath, cloudflareFailed, code); saveErr != nil {
-			return "", cloudflareDeliveryError(cloudflareCodeMirrorStateWrite)
-		}
+		s.invalidateCloudflareURL(ctx, cfg, st.Manifest.ID, sourceID, objectPath, cloudflareFailed, code)
 		return "", cloudflareDeliveryError(code)
 	}
 	if !exists {
-		if saveErr := s.cloudflareURLReceipt(ctx, ledger, entries, objectPath, cloudflarePending, cloudflareCodeNotFound); saveErr != nil {
-			return "", cloudflareDeliveryError(cloudflareCodeMirrorStateWrite)
-		}
+		s.invalidateCloudflareURL(ctx, cfg, st.Manifest.ID, sourceID, objectPath, cloudflarePending, cloudflareCodeNotFound)
 		return "", cloudflareDeliveryError(cloudflareCodeNotSynced)
 	}
 	ref := cloudflareRef{
@@ -1432,9 +1592,7 @@ func (s *Service) CloudflareURL(ctx context.Context, selector string) (string, e
 		entry:  repository.GitEntry{Path: objectPath, Type: "blob", SHA: entry.Blob},
 	}
 	if !cloudflareObjectMatches(info, ref, st.Manifest.ID.String(), sourceID) {
-		if saveErr := s.cloudflareURLReceipt(ctx, ledger, entries, objectPath, cloudflareFailed, cloudflareCodeObjectConflict); saveErr != nil {
-			return "", cloudflareDeliveryError(cloudflareCodeMirrorStateWrite)
-		}
+		s.invalidateCloudflareURL(ctx, cfg, st.Manifest.ID, sourceID, objectPath, cloudflareFailed, cloudflareCodeObjectConflict)
 		return "", cloudflareDeliveryError(cloudflareCodeObjectConflict)
 	}
 	url, err := delivery.BuildCloudflareURL(cfg.PublicBaseURL, objectPath)
@@ -1442,6 +1600,20 @@ func (s *Service) CloudflareURL(ctx context.Context, selector string) (string, e
 		return "", cloudflareDeliveryError(cloudflareCodeConfigurationInvalid)
 	}
 	return url, nil
+}
+
+// A concurrent commit owns the ledger lock; in that case avoid overwriting its
+// newer receipt with the result of an earlier network probe.
+func (s *Service) invalidateCloudflareURL(ctx context.Context, cfg r2.Config, id domain.RepositoryID, sourceID, key, state, code string) {
+	unlock, err := s.Lock(ctx)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	ledger, entries, err := s.cloudflareLedger(ctx, cfg, id, sourceID)
+	if err == nil {
+		_ = s.cloudflareURLReceipt(ctx, ledger, entries, key, state, code)
+	}
 }
 
 func (s *Service) cloudflareURLReceipt(ctx context.Context, ledger index.MirrorLedger, entries map[string]index.MirrorEntry, key, state, code string) error {
@@ -1515,9 +1687,10 @@ func (s *Service) CloudflareStatus(ctx context.Context, st index.State, views []
 		entry, hasEntry := entries[objectPath]
 		state := cloudflarePending
 		reason := ""
-		if committedOK && committed.Object == view.Asset.Object && hasEntry &&
-			entry.State == cloudflareSynced && entry.Object == committed.Object &&
-			cloudflareBlobCurrent(st.ImageBlobs, view.Asset, entry) {
+		if hasEntry && entry.State == cloudflareSynced && entry.Object == view.Asset.Object &&
+			cloudflareValidETag(entry.ETag) &&
+			((committedOK && committed.Object == view.Asset.Object && cloudflareBlobCurrent(st.ImageBlobs, view.Asset, entry)) ||
+				(!committedOK && view.State == "added" && cloudflareValidBlob(entry.Blob))) {
 			state = cloudflareSynced
 		} else if hasEntry && entry.State == cloudflareFailed {
 			state = cloudflareFailed

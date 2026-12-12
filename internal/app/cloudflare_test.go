@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -288,6 +289,116 @@ func (f *fakeMirror) setOwnedBlob(key string, data []byte, repositoryID, sourceI
 		data: append([]byte(nil), data...), etag: etag,
 		repositoryID: repositoryID, sourceID: sourceID,
 		blob: blob, size: int64(len(data)),
+	}
+}
+
+type prePublishMirror struct {
+	*fakeMirror
+	active  atomic.Int32
+	maximum atomic.Int32
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (m *prePublishMirror) PutObject(ctx context.Context, key string, body io.ReadSeeker, opts r2.PutOptions) (string, error) {
+	n := m.active.Add(1)
+	defer m.active.Add(-1)
+	for old := m.maximum.Load(); n > old && !m.maximum.CompareAndSwap(old, n); old = m.maximum.Load() {
+	}
+	if n >= 2 {
+		m.once.Do(func() { close(m.started) })
+	}
+	select {
+	case <-m.release:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	return m.fakeMirror.PutObject(ctx, key, body, opts)
+}
+func TestCloudflarePrePublishParallel(t *testing.T) {
+	ctx, _, s := realRepository(t)
+	fake := newFakeMirror()
+	enableTestCloudflare(t, s, fake, testCloudflareConfig())
+	mirror := &prePublishMirror{fakeMirror: fake, started: make(chan struct{}), release: make(chan struct{})}
+	s.NewCloudflare = func(context.Context, r2.Config, credential.R2Pair) (r2.Mirror, error) { return mirror, nil }
+	var inputs []Input
+	for i := range 4 {
+		inputs = append(inputs, Input{Reader: bytes.NewReader(batchPNG(t, i+40)), Name: fmt.Sprintf("%d.png", i)})
+	}
+	if _, err := s.Add(ctx, inputs, AddOptions{Namespace: "blog"}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, _, err := s.CloudflarePrePublish(ctx); done <- err }()
+	select {
+	case <-mirror.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("R2 uploads did not overlap")
+	}
+	close(mirror.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if mirror.maximum.Load() < 2 || mirror.maximum.Load() > 8 {
+		t.Fatalf("R2 concurrency %d", mirror.maximum.Load())
+	}
+}
+
+func TestCloudflarePrePublishReceiptsAndCommitReuse(t *testing.T) {
+	ctx, git, s := realRepository(t)
+	fake := newFakeMirror()
+	enableTestCloudflare(t, s, fake, testCloudflareConfig())
+	var inputs []Input
+	for i := range 4 {
+		inputs = append(inputs, Input{Reader: bytes.NewReader(batchPNG(t, i+20)), Name: fmt.Sprintf("%d.png", i)})
+	}
+	views, err := s.Add(ctx, inputs, AddOptions{Namespace: "blog"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var done int
+	ctx = WithPublishProgress(ctx, func(p PublishProgress) {
+		if p.Phase == "cloudflare" && p.ItemStatus == "done" {
+			mu.Lock()
+			done++
+			mu.Unlock()
+		}
+	})
+	result, urls, err := s.CloudflarePrePublish(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Uploaded != 4 || len(urls) != 4 || done != 4 || fake.headCount() != 0 {
+		t.Fatalf("prepublish = %+v urls=%v done=%d heads=%d", result, urls, done, fake.headCount())
+	}
+	st, visible, err := s.ReadView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := s.CloudflareStatus(ctx, st, visible)
+	for _, v := range views {
+		url, err := s.CloudflareURL(ctx, v.Asset.ID.String())
+		if err != nil || url != urls[v.Asset.ID.String()] {
+			t.Fatalf("URL = %q, %v", url, err)
+		}
+		if status.Assets[v.Asset.ID.String()].State != "synced" {
+			t.Fatalf("not synced: %+v", status)
+		}
+	}
+	if len(st.Changes) != 4 {
+		t.Fatal("prepublish cleared staged changes")
+	}
+	again, _, err := s.CloudflarePrePublish(ctx)
+	if err != nil || again.Skipped != 4 {
+		t.Fatalf("adoption = %+v, %v", again, err)
+	}
+	if _, err = s.Commit(ctx, git, "archive"); err != nil {
+		t.Fatal(err)
+	}
+	if fake.putCount() != 8 {
+		t.Fatalf("duplicate R2 puts during commit: %d", fake.putCount())
 	}
 }
 

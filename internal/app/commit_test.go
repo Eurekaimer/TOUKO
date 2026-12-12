@@ -11,7 +11,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Eurekaimer/TOUKO/internal/domain"
 	"github.com/Eurekaimer/TOUKO/internal/index"
@@ -19,6 +22,105 @@ import (
 	"github.com/Eurekaimer/TOUKO/internal/repository"
 	"github.com/Eurekaimer/TOUKO/internal/staging"
 )
+
+type parallelBlobGit struct {
+	repository.Git
+	active  atomic.Int32
+	maximum atomic.Int32
+	started chan struct{}
+	release chan struct{}
+	fail    bool
+	once    sync.Once
+	changes []repository.TreeChange
+}
+
+func (g *parallelBlobGit) CreateBlob(ctx context.Context, r io.Reader, size int64) (repository.BlobID, error) {
+	n := g.active.Add(1)
+	defer g.active.Add(-1)
+	for old := g.maximum.Load(); n > old && !g.maximum.CompareAndSwap(old, n); old = g.maximum.Load() {
+	}
+	if n >= 2 {
+		g.once.Do(func() { close(g.started) })
+	}
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	if g.fail {
+		return "", errPublicationFault
+	}
+	return g.Git.CreateBlob(ctx, r, size)
+}
+func (g *parallelBlobGit) CreateTree(ctx context.Context, base repository.TreeID, changes []repository.TreeChange) (repository.TreeID, error) {
+	g.changes = append([]repository.TreeChange(nil), changes...)
+	return g.Git.CreateTree(ctx, base, changes)
+}
+func TestCommitParallelBlobsAndFailure(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			ctx, git, service := realRepository(t)
+			var inputs []Input
+			for i := range 4 {
+				inputs = append(inputs, Input{Reader: bytes.NewReader(batchPNG(t, i+1)), Name: fmt.Sprintf("%d.png", i)})
+			}
+			if _, err := service.Add(ctx, inputs, AddOptions{Namespace: "blog"}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := service.Store.Load(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := &parallelBlobGit{Git: git, started: make(chan struct{}), release: make(chan struct{}), fail: fail}
+			done := make(chan error, 1)
+			go func() { _, err := service.Commit(ctx, g, "parallel"); done <- err }()
+			select {
+			case <-g.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("blob uploads did not overlap")
+			}
+			close(g.release)
+			err = <-done
+			if fail {
+				if !errors.Is(err, errPublicationFault) {
+					t.Fatalf("error = %v", err)
+				}
+				after, loadErr := service.Store.Load(ctx)
+				if loadErr != nil || len(after.Changes) != len(before.Changes) || after.Publication != nil {
+					t.Fatalf("staging lost after failure: %v", loadErr)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if g.maximum.Load() < 2 || g.maximum.Load() > 8 {
+					t.Fatalf("concurrency %d", g.maximum.Load())
+				}
+				base, err := repository.ReadSnapshot(ctx, git, before.BaseHead)
+				if err != nil {
+					t.Fatal(err)
+				}
+				plan, err := repository.PlanCommit(base, stagedChanges(before))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var paths []string
+				for _, p := range plan.NewObjects {
+					paths = append(paths, p.Path)
+				}
+				for _, p := range plan.MetadataWrites {
+					paths = append(paths, p.Path)
+				}
+				paths = append(paths, plan.Deletions...)
+				for i, change := range g.changes {
+					if change.Path != paths[i] {
+						t.Fatalf("tree order at %d: %s != %s", i, change.Path, paths[i])
+					}
+				}
+			}
+		})
+	}
+}
 
 var errPublicationFault = errors.New("injected publication failure")
 
