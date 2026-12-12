@@ -39,7 +39,7 @@ func (shellBridge) OpenURL(rawURL string) error {
 	return mygo.Shell.OpenExternal(rawURL)
 }
 
-func windowOpenHandler(origin string, onOpenSameOrigin func(string)) func(mygo.WindowOpenRequest) *mygo.WindowOptions {
+func windowOpenHandler(origin string, onOpenSameOrigin func(string) bool) func(mygo.WindowOpenRequest) *mygo.WindowOptions {
 	return func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
 		raw := req.URL
 		if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
@@ -49,8 +49,7 @@ func windowOpenHandler(origin string, onOpenSameOrigin func(string)) func(mygo.W
 		case "":
 			return nil
 		case origin:
-			if onOpenSameOrigin != nil {
-				onOpenSameOrigin(req.URL)
+			if onOpenSameOrigin != nil && onOpenSameOrigin(raw) {
 				return nil
 			}
 			return &mygo.WindowOptions{

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -80,6 +82,7 @@ func Run(stateDir string, port int, output io.Writer) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, host.Close()) }()
+	host.SetFileOpener(openLocalPath)
 	if _, err = fmt.Fprintf(output, "TOUKO MyGo: %s\nState: %s\n", host.URL, dir); err != nil {
 		return err
 	}
@@ -115,7 +118,19 @@ func Run(stateDir string, port int, output io.Writer) (err error) {
 		showWindow(window)
 	})()
 	mygo.App.WhenReady(func() {
-		window = openWindow(host.URL, nil)
+		window = openWindow(host.URL, func(rawURL string) bool {
+			parsed, parseErr := url.Parse(rawURL)
+			if parseErr != nil || !strings.HasSuffix(parsed.Path, "/image") {
+				return false
+			}
+			targetPath := parsed.Path
+			go func() {
+				if openErr := host.OpenAssetByRequestPath(ctx, targetPath); openErr != nil {
+					fmt.Fprintf(output, "Could not open image %s: %v\n", targetPath, openErr)
+				}
+			}()
+			return true
+		})
 		if pendingFocus {
 			showWindow(window)
 		}
@@ -206,7 +221,7 @@ func showWindow(window *mygo.Window) {
 	window.Focus()
 }
 
-func openWindow(origin string, onOpenSameOrigin func(string)) *mygo.Window {
+func openWindow(origin string, onOpenSameOrigin func(string) bool) *mygo.Window {
 	window := mygo.NewWindow(mygo.WindowOptions{
 		Title: "TOUKO", URL: origin, Width: 1440, Height: 960, StateKey: "main",
 		MinWidth: 390, MinHeight: 600, BackgroundColor: "#fbfaf7",

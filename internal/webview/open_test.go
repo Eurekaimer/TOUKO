@@ -215,7 +215,26 @@ func TestSyncAcceptNDJSON(t *testing.T) {
 	req.Header.Set("Accept", "application/x-ndjson")
 	out := httptest.NewRecorder()
 	f.server.ServeHTTP(out, req)
-	if out.Code != 200 || out.Header().Get("Content-Type") != "application/x-ndjson" || !json.Valid(out.Body.Bytes()) || !strings.HasSuffix(out.Body.String(), "\n") {
-		t.Fatalf("sync: %d %s", out.Code, out.Body)
+	if out.Code != 200 || !strings.HasPrefix(out.Header().Get("Content-Type"), "application/x-ndjson") || !strings.HasSuffix(out.Body.String(), "\n") {
+		t.Fatalf("sync: %d %q %s", out.Code, out.Header().Get("Content-Type"), out.Body)
+	}
+	lines := strings.Split(strings.TrimSpace(out.Body.String()), "\n")
+	if len(lines) == 0 {
+		t.Fatalf("empty ndjson stream")
+	}
+	var last struct {
+		Type   string `json:"type"`
+		Status int    `json:"status"`
+	}
+	for _, line := range lines {
+		if !json.Valid([]byte(line)) {
+			t.Fatalf("invalid ndjson line: %s", line)
+		}
+		if err := json.Unmarshal([]byte(line), &last); err != nil {
+			t.Fatalf("decode ndjson line: %v", err)
+		}
+	}
+	if last.Type != "result" || last.Status != 200 {
+		t.Fatalf("unexpected final ndjson record: %+v", last)
 	}
 }

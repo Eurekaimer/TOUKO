@@ -82,6 +82,18 @@ func (h *Host) Wait(ctx context.Context) error {
 	}
 }
 
+// SetFileOpener registers the desktop file launcher used by POST /api/assets/{id}/open
+// and OpenAssetByRequestPath. Passing nil restores browser mode.
+func (h *Host) SetFileOpener(fn func(context.Context, string) error) {
+	h.handler.SetFileOpener(fn)
+}
+
+// OpenAssetByRequestPath resolves a same-origin image request path and opens it
+// through the registered desktop file launcher.
+func (h *Host) OpenAssetByRequestPath(ctx context.Context, rawPath string) error {
+	return h.handler.OpenAssetByRequestPath(ctx, rawPath)
+}
+
 // BeginShutdown cancels requests and drops idle connections without waiting
 // for handlers. The owner must still call Close before closing the service.
 func (h *Host) BeginShutdown() {

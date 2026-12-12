@@ -26,11 +26,18 @@ func TestSameOriginWindowOpen(t *testing.T) {
 	for _, raw := range []string{"/api/assets/id/image", testOrigin + "/w/workspace/api/assets/id/image"} {
 		req := mygo.WindowOpenRequest{URL: raw}
 		var called string
-		handle := windowOpenHandler(testOrigin, func(target string) { called = target })
-		if handle(req) != nil || called != raw {
-			t.Fatalf("did not delegate %q exclusively to the asset opener", raw)
+		handle := windowOpenHandler(testOrigin, func(target string) bool {
+			called = target
+			return true
+		})
+		want := raw
+		if raw[0] == '/' {
+			want = testOrigin + raw
 		}
-		viewer := windowOpenHandler(testOrigin, nil)(req)
+		if handle(req) != nil || called != want {
+			t.Fatalf("did not delegate %q exclusively to the asset opener (got %q)", raw, called)
+		}
+		viewer := windowOpenHandler(testOrigin, func(string) bool { return false })(req)
 		if viewer == nil || viewer.Page.DevTools != mygo.DevToolsDisabled || len(viewer.Page.TrustedOrigins) != 1 || viewer.Page.TrustedOrigins[0] != testOrigin {
 			t.Fatalf("unsafe or missing preview for %q", raw)
 		}
