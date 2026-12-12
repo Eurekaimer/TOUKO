@@ -46,6 +46,7 @@ type Server struct {
 	thumbnails   thumbnailFlights
 	thumbCache   imageCache
 	openCache    imageCache
+	webpCache    webpCache
 	logMu        sync.Mutex
 	cacheMu           sync.Mutex
 	cachedTree        repository.TreeID

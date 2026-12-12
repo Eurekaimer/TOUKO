@@ -28,22 +28,39 @@ func (e Estimate) Saved() int64 { return e.OriginalSize - e.EstimatedSize }
 // removes the produced temporary. Callers own source and tempDir; tempDir must
 // be on the same filesystem as the eventual staging directory.
 func EstimateConversion(ctx context.Context, source io.Reader, tempDir string, quality int) (Estimate, error) {
-	counted := &countingReader{source: source}
-	result, err := IngestWithOptions(ctx, counted, tempDir, Options{ConvertWebP: true, WebPQuality: quality})
+	estimate, result, err := EstimateAndKeep(ctx, source, tempDir, quality)
 	if err != nil {
 		return Estimate{}, err
 	}
 	if err := os.Remove(result.TempPath); err != nil {
 		return Estimate{}, fmt.Errorf("remove estimate payload: %w", err)
 	}
+	return estimate, nil
+}
+
+// EstimateAndKeep returns the hashed, unsynced temporary to the caller, who
+// must remove it when finished.
+func EstimateAndKeep(ctx context.Context, source io.Reader, tempDir string, quality int) (Estimate, Result, error) {
+	counted := &countingReader{source: source}
+	result, err := IngestWithOptions(ctx, counted, tempDir, Options{
+		ConvertWebP: true, WebPQuality: quality, ComputeHash: true, SkipSync: true,
+	})
+	if err != nil {
+		return Estimate{}, Result{}, err
+	}
+	return result.Estimate(counted.n), result, nil
+}
+
+// Estimate describes an already ingested result without another conversion.
+func (result Result) Estimate(originalSize int64) Estimate {
 	return Estimate{
-		OriginalSize:  counted.n,
+		OriginalSize:  originalSize,
 		EstimatedSize: result.Object.Size,
 		Ext:           result.Object.Ext,
 		MIME:          result.Object.MIME,
 		Width:         result.Object.Width,
 		Height:        result.Object.Height,
-	}, nil
+	}
 }
 
 type countingReader struct {

@@ -506,7 +506,7 @@ func (r contextReader) Read(p []byte) (int, error) {
 // contract: no publication waterline is applied here, only the 100 MB per-image
 // and 500 MB batch limits.
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) (any, error) {
-	batch, err := parseUploadBatch(w, r, s.service.Dir, maxImageBytes)
+	batch, err := s.parseUploadBatch(w, r, maxImageBytes)
 	if err != nil {
 		return nil, err
 	}

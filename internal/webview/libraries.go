@@ -3,6 +3,7 @@ package webview
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -12,9 +13,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/Eurekaimer/TOUKO/internal/app"
 	"github.com/Eurekaimer/TOUKO/internal/domain"
@@ -851,7 +855,7 @@ func (m *workspaceSet) libraryUpload(w http.ResponseWriter, r *http.Request, lib
 		return
 	}
 	ctx := r.Context()
-	parsed, err := parseUploadBatch(w, r, m.root.service.Dir, libraryMaxImageBytes)
+	parsed, err := m.root.parseUploadBatch(w, r, libraryMaxImageBytes)
 	if err != nil {
 		fail(err)
 		return
@@ -1118,12 +1122,42 @@ func (b uploadBatch) discard() {
 	}
 }
 
+type rawUpload struct {
+	name, path string
+	hash       [sha256.Size]byte
+}
+
+func (s *Server) ingestUpload(ctx context.Context, raw rawUpload, dir string, opts app.AddOptions) (image.Result, error) {
+	if opts.ConvertWebP {
+		if entry, ok := s.authOwner().webpCache.get(webpKey{raw.hash, opts.WebPQuality}); ok {
+			// The request owns this private temporary. Reuse it in place;
+			// an unchanged original already contains exactly the right bytes.
+			if entry.object.Size < entry.originalSize {
+				if err := os.WriteFile(raw.path, entry.data, 0600); err != nil {
+					return image.Result{}, err
+				}
+			}
+			if !opts.ComputeHash {
+				entry.object.Hash = domain.ObjectHash{}
+			}
+			return image.Result{Object: entry.object, TempPath: raw.path}, nil
+		}
+	}
+	result, err := image.IngestFileWithOptions(ctx, raw.path, dir, image.Options{
+		ConvertWebP: opts.ConvertWebP, WebPQuality: opts.WebPQuality,
+		ComputeHash: opts.ComputeHash, SourceHash: &raw.hash, SkipSync: true,
+	})
+	if err != nil {
+		return image.Result{}, usage("invalid image: %v", err)
+	}
+	return result, nil
+}
+
 // parseUploadBatch reads a multipart upload into ingested temporaries. Callers
 // own the batch and must either stage it or discard it. maxImage bounds one
 // image; the shared 100-file and 500 MB batch limits always apply. The
-// temporaries live under baseDir so staging can rename them without crossing a
-// filesystem boundary.
-func parseUploadBatch(w http.ResponseWriter, r *http.Request, baseDir string, maxImage int64) (uploadBatch, error) {
+// temporaries live under the service directory for same-filesystem staging.
+func (s *Server) parseUploadBatch(w http.ResponseWriter, r *http.Request, maxImage int64) (uploadBatch, error) {
 	batch := uploadBatch{fields: make(map[string]string)}
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	if r.ContentLength > maxUploadBytes {
@@ -1133,7 +1167,7 @@ func parseUploadBatch(w http.ResponseWriter, r *http.Request, baseDir string, ma
 	if err != nil {
 		return batch, usage("multipart/form-data is required: %v", err)
 	}
-	dir, err := os.MkdirTemp(baseDir, "upload-")
+	dir, err := os.MkdirTemp(s.service.Dir, "upload-")
 	if err != nil {
 		return batch, err
 	}
@@ -1145,7 +1179,6 @@ func parseUploadBatch(w http.ResponseWriter, r *http.Request, baseDir string, ma
 		}
 	}()
 	var total int64
-	type rawUpload struct{ name, path string }
 	raw := make([]rawUpload, 0, maxUploadFiles)
 	for {
 		if err = r.Context().Err(); err != nil {
@@ -1163,14 +1196,15 @@ func parseUploadBatch(w http.ResponseWriter, r *http.Request, baseDir string, ma
 			if name != "files" {
 				return batch, usage("file field must be named files")
 			}
-			if len(batch.files) >= maxUploadFiles {
+			if len(raw) >= maxUploadFiles {
 				return batch, tooLarge("at most 100 files may be uploaded together")
 			}
 			file, e := os.CreateTemp(dir, "image-")
 			if e != nil {
 				return batch, e
 			}
-			n, e := io.Copy(file, io.LimitReader(contextReader{r.Context(), part}, maxImage+1))
+			h := sha256.New()
+			n, e := io.Copy(io.MultiWriter(file, h), io.LimitReader(contextReader{r.Context(), part}, maxImage+1))
 			closeErr := file.Close()
 			if e != nil {
 				return batch, bodyError(e)
@@ -1190,7 +1224,9 @@ func parseUploadBatch(w http.ResponseWriter, r *http.Request, baseDir string, ma
 			}
 			// Conversion options may arrive after the file parts, so the raw part
 			// is kept until every metadata field has been read.
-			raw = append(raw, rawUpload{name: part.FileName(), path: file.Name()})
+			item := rawUpload{name: part.FileName(), path: file.Name()}
+			h.Sum(item.hash[:0])
+			raw = append(raw, item)
 			if e = part.Close(); e != nil {
 				return batch, bodyError(e)
 			}
@@ -1226,24 +1262,31 @@ func parseUploadBatch(w http.ResponseWriter, r *http.Request, baseDir string, ma
 	if options.Filename != "" && len(raw) > 1 {
 		return batch, usage("a custom filename can name only one image")
 	}
-	for _, item := range raw {
-		payload, e := os.Open(item.path)
-		if e != nil {
-			return batch, e
-		}
-		result, ingestErr := image.IngestWithOptions(r.Context(), contextReader{r.Context(), payload}, dir, image.Options{
-			ConvertWebP: options.ConvertWebP,
-			WebPQuality: options.WebPQuality,
-			ComputeHash: options.ComputeHash,
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(nil)
+	batch.files = make([]uploadFile, len(raw))
+	var next atomic.Int32
+	var workers sync.WaitGroup
+	for range min(4, runtime.NumCPU(), len(raw)) {
+		workers.Go(func() {
+			for ctx.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= len(raw) {
+					return
+				}
+				result, err := s.ingestUpload(ctx, raw[i], dir, options)
+				if err != nil {
+					cancel(err)
+					return
+				}
+				batch.files[i] = uploadFile{name: raw[i].name, result: result}
+			}
 		})
-		closeErr := payload.Close()
-		if ingestErr == nil {
-			ingestErr = closeErr
-		}
-		if ingestErr != nil {
-			return batch, usage("invalid image: %v", ingestErr)
-		}
-		batch.files = append(batch.files, uploadFile{name: item.name, result: result})
+	}
+	// No worker may still be writing when the error path removes dir.
+	workers.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return batch, err
 	}
 	keep = true
 	return batch, nil

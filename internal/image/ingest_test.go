@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/gen2brain/webp"
@@ -213,6 +214,84 @@ func TestIngestRejectsInvalidWebPQuality(t *testing.T) {
 		if result, err := IngestWithOptions(context.Background(), bytes.NewReader(encodedImage(t, "png")), t.TempDir(), Options{ConvertWebP: true, WebPQuality: quality}); err == nil || result != (Result{}) {
 			t.Fatalf("quality %d accepted: %+v %v", quality, result, err)
 		}
+	}
+}
+
+func TestIngestFileWithOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name, ext string
+		data      []byte
+	}{
+		{"photo", "webp", encodedPhoto(t, "png")},
+		{"tiny", "png", encodedImage(t, "png")},
+		{"gif", "gif", encodedImage(t, "gif")},
+		{"webp", "webp", encodedImage(t, "webp")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "source")
+			if err := os.WriteFile(path, tc.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, hash := range []bool{false, true} {
+				result, err := IngestFileWithOptions(t.Context(), path, dir, Options{
+					SkipSync: true, ComputeHash: hash, ConvertWebP: true, WebPQuality: 80,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(result.TempPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.Object.Ext != tc.ext || result.Object.Size != int64(len(data)) ||
+					result.Object.HasHash() != hash || hash && result.Object.Hash != sha256.Sum256(data) {
+					t.Fatalf("wrong result: %+v", result)
+				}
+				if tc.name == "photo" {
+					if result.TempPath == path || len(data) >= len(tc.data) {
+						t.Fatal("expected a smaller, independent WebP")
+					}
+					if err := os.Remove(result.TempPath); err != nil {
+						t.Fatal(err)
+					}
+				} else if result.TempPath != path || !bytes.Equal(data, tc.data) {
+					t.Fatal("original copied or modified")
+				}
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := IngestFileWithOptions(ctx, path, dir, Options{}); !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled ingest: %v", err)
+			}
+			if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, tc.data) {
+				t.Fatalf("lost source: %v", err)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Fatalf("left extra files: %v %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestEstimateAndKeep(t *testing.T) {
+	dir := t.TempDir()
+	source := encodedPhoto(t, "png")
+	want, err := EstimateConversion(t.Context(), bytes.NewReader(source), dir, 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("estimate leaked files: %v %v", entries, err)
+	}
+	got, result, err := EstimateAndKeep(t.Context(), bytes.NewReader(source), dir, 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(result.TempPath)
+	if err != nil || got != want || got.OriginalSize != int64(len(source)) || got.EstimatedSize != int64(len(data)) ||
+		got.Saved() <= 0 || result.Object.Hash != sha256.Sum256(data) {
+		t.Fatalf("estimate %+v, payload %+v: %v", got, result, err)
 	}
 }
 

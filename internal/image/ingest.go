@@ -42,6 +42,11 @@ type Options struct {
 	// uploads are named by their staging timestamp, so the digest is metadata,
 	// not identity, and hashing every upload costs a pass over the bytes.
 	ComputeHash bool
+	// SkipSync is for disposable files or callers that sync at installation.
+	SkipSync bool
+	// SourceHash optionally supplies the SHA-256 already computed while
+	// writing an immutable input to IngestFileWithOptions.
+	SourceHash *[sha256.Size]byte
 }
 
 // Ingest reads source once. On success the caller owns the returned temporary;
@@ -50,21 +55,28 @@ func Ingest(ctx context.Context, source io.Reader, tempDir string) (Result, erro
 	return IngestWithOptions(ctx, source, tempDir, Options{})
 }
 
-func IngestWithOptions(ctx context.Context, source io.Reader, tempDir string, opts Options) (Result, error) {
+func (opts *Options) prepare(ctx context.Context, tempDir string) error {
 	if opts.WebPQuality == 0 {
 		opts.WebPQuality = DefaultWebPQuality
 	}
 	if opts.WebPQuality < 1 || opts.WebPQuality > 100 {
-		return Result{}, fmt.Errorf("WebP quality must be between 1 and 100")
+		return fmt.Errorf("WebP quality must be between 1 and 100")
 	}
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return err
 	}
 	if err := os.MkdirAll(tempDir, 0700); err != nil {
-		return Result{}, fmt.Errorf("create ingest directory: %w", err)
+		return fmt.Errorf("create ingest directory: %w", err)
 	}
 	if err := os.Chmod(tempDir, 0700); err != nil {
-		return Result{}, fmt.Errorf("secure ingest directory: %w", err)
+		return fmt.Errorf("secure ingest directory: %w", err)
+	}
+	return nil
+}
+
+func IngestWithOptions(ctx context.Context, source io.Reader, tempDir string, opts Options) (Result, error) {
+	if err := opts.prepare(ctx, tempDir); err != nil {
+		return Result{}, err
 	}
 	file, err := os.CreateTemp(tempDir, "ingest-*")
 	if err != nil {
@@ -95,32 +107,63 @@ func IngestWithOptions(ctx context.Context, source io.Reader, tempDir string, op
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
+	if digest != nil {
+		var sum [sha256.Size]byte
+		digest.Sum(sum[:0])
+		opts.SourceHash = &sum
+	}
+	result, err := ingestFile(ctx, file, size, tempDir, opts)
+	closeErr := file.Close()
+	file = nil
+	if err == nil && closeErr != nil {
+		if result.TempPath != filePath {
+			_ = os.Remove(result.TempPath)
+		}
+		return Result{}, fmt.Errorf("close image temporary: %w", closeErr)
+	}
+	keep = result.TempPath == filePath
+	return result, err
+}
+
+// IngestFileWithOptions borrows a private, immutable temporary. The caller
+// owns sourcePath even on error. The result either aliases it or names a new
+// WebP temporary that the caller also owns.
+func IngestFileWithOptions(ctx context.Context, sourcePath, tempDir string, opts Options) (Result, error) {
+	if err := opts.prepare(ctx, tempDir); err != nil {
+		return Result{}, err
+	}
+	flags := os.O_RDONLY
+	if !opts.SkipSync {
+		flags = os.O_RDWR
+	}
+	file, err := os.OpenFile(sourcePath, flags, 0)
+	if err != nil {
+		return Result{}, fmt.Errorf("open image: %w", err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return Result{}, err
+	}
+	return ingestFile(ctx, file, info.Size(), tempDir, opts)
+}
+
+func ingestFile(ctx context.Context, file *os.File, size int64, tempDir string, opts Options) (Result, error) {
 	if size == 0 {
 		return Result{}, fmt.Errorf("image is empty")
 	}
 	if size > MaxBytes {
 		return Result{}, fmt.Errorf("image exceeds %d byte limit", MaxBytes)
 	}
-	if err := file.Sync(); err != nil {
-		return Result{}, fmt.Errorf("sync image temporary: %w", err)
+	if !opts.SkipSync {
+		if err := file.Sync(); err != nil {
+			return Result{}, fmt.Errorf("sync image temporary: %w", err)
+		}
 	}
-	if err := file.Close(); err != nil {
-		file = nil
-		return Result{}, fmt.Errorf("close image temporary: %w", err)
-	}
-	file = nil
-	// Decode only the persisted header; never rewind or re-read the source.
-	header, err := os.Open(filePath)
-	if err != nil {
-		return Result{}, fmt.Errorf("open image header: %w", err)
-	}
-	config, format, decodeErr := stdimage.DecodeConfig(contextReader{ctx, header})
-	closeErr := header.Close()
+	reader := io.NewSectionReader(file, 0, size)
+	config, format, decodeErr := stdimage.DecodeConfig(contextReader{ctx, reader})
 	if decodeErr != nil {
 		return Result{}, fmt.Errorf("decode image header: %w", decodeErr)
-	}
-	if closeErr != nil {
-		return Result{}, fmt.Errorf("close image header: %w", closeErr)
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
@@ -142,45 +185,39 @@ func IngestWithOptions(ctx context.Context, source io.Reader, tempDir string, op
 		if int64(config.Width)*int64(config.Height) > MaxConvertPixels {
 			return Result{}, fmt.Errorf("image is too large to convert (%d×%d; limit %d pixels); upload without WebP conversion", config.Width, config.Height, MaxConvertPixels)
 		}
-		converted, err := convertToWebP(ctx, filePath, tempDir, opts.WebPQuality, opts.ComputeHash)
+		converted, err := convertToWebP(ctx, io.NewSectionReader(file, 0, size), tempDir, opts)
 		if err != nil {
 			return Result{}, err
 		}
 		// The option exists to save bytes. A synthetic, tiny or already tiny image
 		// can grow after WebP framing, so keep the original in that case.
 		if converted.Object.Size < size {
-			if err := os.Remove(filePath); err != nil {
-				_ = os.Remove(converted.TempPath)
-				return Result{}, fmt.Errorf("remove converted source: %w", err)
-			}
-			keep = true
 			return converted, nil
 		}
 		_ = os.Remove(converted.TempPath)
 	}
 	object := domain.ContentObject{MIME: mime, Ext: ext, Size: size, Width: config.Width, Height: config.Height}
-	if digest != nil {
-		digest.Sum(object.Hash[:0])
+	if opts.ComputeHash {
+		if opts.SourceHash != nil {
+			object.Hash = *opts.SourceHash
+		} else {
+			h := sha256.New()
+			if _, err := io.Copy(h, contextReader{ctx, io.NewSectionReader(file, 0, size)}); err != nil {
+				return Result{}, err
+			}
+			h.Sum(object.Hash[:0])
+		}
 	}
 	if err := object.Validate(); err != nil {
 		return Result{}, err
 	}
-	keep = true
-	return Result{Object: object, TempPath: filePath}, nil
+	return Result{Object: object, TempPath: file.Name()}, nil
 }
 
-func convertToWebP(ctx context.Context, sourcePath, tempDir string, quality int, computeHash bool) (Result, error) {
-	source, err := os.Open(sourcePath)
-	if err != nil {
-		return Result{}, fmt.Errorf("open image for WebP conversion: %w", err)
-	}
+func convertToWebP(ctx context.Context, source io.Reader, tempDir string, opts Options) (Result, error) {
 	decoded, _, decodeErr := stdimage.Decode(contextReader{ctx, source})
-	closeErr := source.Close()
 	if decodeErr != nil {
 		return Result{}, fmt.Errorf("decode image for WebP conversion: %w", decodeErr)
-	}
-	if closeErr != nil {
-		return Result{}, fmt.Errorf("close image for WebP conversion: %w", closeErr)
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
@@ -203,15 +240,20 @@ func convertToWebP(ctx context.Context, sourcePath, tempDir string, quality int,
 	}()
 	var digest hash.Hash
 	writer := io.Writer(output)
-	if computeHash {
+	if opts.ComputeHash {
 		digest = sha256.New()
 		writer = io.MultiWriter(output, digest)
 	}
-	if err := webp.Encode(writer, decoded, webp.Options{Quality: quality}); err != nil {
+	if err := webp.Encode(writer, decoded, webp.Options{Quality: opts.WebPQuality}); err != nil {
 		return Result{}, fmt.Errorf("encode WebP: %w", err)
 	}
-	if err := output.Sync(); err != nil {
-		return Result{}, fmt.Errorf("sync WebP temporary: %w", err)
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	if !opts.SkipSync {
+		if err := output.Sync(); err != nil {
+			return Result{}, fmt.Errorf("sync WebP temporary: %w", err)
+		}
 	}
 	info, err := output.Stat()
 	if err != nil {

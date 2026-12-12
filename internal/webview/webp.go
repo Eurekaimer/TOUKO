@@ -1,6 +1,7 @@
 package webview
 
 import (
+	"crypto/sha256"
 	"io"
 	"net/http"
 	"os"
@@ -13,7 +14,7 @@ import (
 // estimateWebP reports the stored size an upload would have with WebP
 // conversion enabled. It runs the same ingest code the upload uses, so the
 // number includes the rule that keeps the original when WebP would be larger,
-// but it stages nothing and keeps no payload.
+// but it stages nothing. The root cache retains eligible results for upload.
 func (s *Server) estimateWebP(w http.ResponseWriter, r *http.Request) (any, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	reader, err := r.MultipartReader()
@@ -27,6 +28,8 @@ func (s *Server) estimateWebP(w http.ResponseWriter, r *http.Request) (any, erro
 	defer os.RemoveAll(dir)
 	quality := image.DefaultWebPQuality
 	name, path := "", ""
+	var originalSize int64
+	var key webpKey
 	for {
 		if err := r.Context().Err(); err != nil {
 			return nil, err
@@ -49,7 +52,8 @@ func (s *Server) estimateWebP(w http.ResponseWriter, r *http.Request) (any, erro
 			if e != nil {
 				return nil, e
 			}
-			n, copyErr := io.Copy(file, io.LimitReader(contextReader{r.Context(), part}, maxImageBytes+1))
+			h := sha256.New()
+			n, copyErr := io.Copy(io.MultiWriter(file, h), io.LimitReader(contextReader{r.Context(), part}, maxImageBytes+1))
 			closeErr := file.Close()
 			if copyErr != nil {
 				return nil, bodyError(copyErr)
@@ -64,6 +68,8 @@ func (s *Server) estimateWebP(w http.ResponseWriter, r *http.Request) (any, erro
 				return nil, usage("image is empty")
 			}
 			name, path = part.FileName(), file.Name()
+			originalSize = n
+			h.Sum(key.hash[:0])
 			if e = part.Close(); e != nil {
 				return nil, bodyError(e)
 			}
@@ -90,18 +96,26 @@ func (s *Server) estimateWebP(w http.ResponseWriter, r *http.Request) (any, erro
 	if name == "" {
 		return nil, usage("select one image")
 	}
-	source, err := os.Open(path)
-	if err != nil {
-		return nil, err
+	key.quality = quality
+	cache := &s.authOwner().webpCache
+	entry, hit := cache.get(key)
+	if !hit {
+		result, err := image.IngestFileWithOptions(r.Context(), path, dir, image.Options{
+			ConvertWebP: true, WebPQuality: quality, ComputeHash: true, SourceHash: &key.hash, SkipSync: true,
+		})
+		if err != nil {
+			return nil, usage("invalid image: %v", err)
+		}
+		entry = webpEntry{key: key, originalSize: originalSize, object: result.Object}
+		if result.Object.Size <= webpMaxOutput {
+			entry.data, err = os.ReadFile(result.TempPath)
+			if err != nil {
+				return nil, err
+			}
+			cache.put(entry)
+		}
 	}
-	estimate, err := image.EstimateConversion(r.Context(), source, dir, quality)
-	closeErr := source.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return nil, usage("invalid image: %v", err)
-	}
+	estimate := (image.Result{Object: entry.object}).Estimate(entry.originalSize)
 	return map[string]any{
 		"name":            name,
 		"original_bytes":  estimate.OriginalSize,
