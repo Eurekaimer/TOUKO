@@ -32,15 +32,15 @@ TOUKO 是一个以 Git 仓库为数据源的图片库。图片字节和元数据
 
 ## 安装
 
-发布版覆盖 Linux（amd64/arm64）、Windows amd64 和 macOS（amd64/arm64）。从 [Releases](https://github.com/Eurekaimer/TOUKO/releases) 下载 `v0.2.0` 的归档和同名 `.sha256`，校验后解压。
+发布版覆盖 Linux（amd64/arm64）、Windows amd64 和 macOS（amd64/arm64）。从 [Releases](https://github.com/Eurekaimer/TOUKO/releases) 下载 `v0.3.0` 的归档和同名 `.sha256`，校验后解压。
 
 Linux：
 
 ```sh
-sha256sum -c touko_0.2.0_linux_amd64.sha256
-tar -xzf touko_0.2.0_linux_amd64.tar.gz
-sudo install -m755 touko_0.2.0_linux_amd64/bin/touko touko_0.2.0_linux_amd64/bin/touko-desktop /usr/local/bin/
-sudo cp -R touko_0.2.0_linux_amd64/share/. /usr/local/share/
+sha256sum -c touko_0.3.0_linux_amd64.sha256
+tar -xzf touko_0.3.0_linux_amd64.tar.gz
+sudo install -m755 touko_0.3.0_linux_amd64/bin/touko touko_0.3.0_linux_amd64/bin/touko-desktop /usr/local/bin/
+sudo cp -R touko_0.3.0_linux_amd64/share/. /usr/local/share/
 touko version
 ```
 

@@ -32,15 +32,15 @@ Uploads enter staging first; `commit` publishes them. New filenames use the read
 
 ## Install
 
-Builds cover Linux (amd64/arm64), Windows amd64 and macOS (amd64/arm64). Download `v0.2.0` from [Releases](https://github.com/Eurekaimer/TOUKO/releases), verify the `.sha256`, then unpack.
+Builds cover Linux (amd64/arm64), Windows amd64 and macOS (amd64/arm64). Download `v0.3.0` from [Releases](https://github.com/Eurekaimer/TOUKO/releases), verify the `.sha256`, then unpack.
 
 Linux:
 
 ```sh
-sha256sum -c touko_0.2.0_linux_amd64.sha256
-tar -xzf touko_0.2.0_linux_amd64.tar.gz
-sudo install -m755 touko_0.2.0_linux_amd64/bin/touko touko_0.2.0_linux_amd64/bin/touko-desktop /usr/local/bin/
-sudo cp -R touko_0.2.0_linux_amd64/share/. /usr/local/share/
+sha256sum -c touko_0.3.0_linux_amd64.sha256
+tar -xzf touko_0.3.0_linux_amd64.tar.gz
+sudo install -m755 touko_0.3.0_linux_amd64/bin/touko touko_0.3.0_linux_amd64/bin/touko-desktop /usr/local/bin/
+sudo cp -R touko_0.3.0_linux_amd64/share/. /usr/local/share/
 touko version
 ```
 
