@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Eurekaimer/TOUKO/internal/app"
@@ -711,6 +712,167 @@ func cloudflareSettingsJSON(t *testing.T, body io.Reader) map[string]any {
 	return value
 }
 
+func TestCloudflareGistSaveAndRestore(t *testing.T) {
+	t.Setenv("TOUKO_R2_ACCESS_KEY_ID", "")
+	t.Setenv("TOUKO_R2_SECRET_ACCESS_KEY", "")
+	const filename = "touko-r2-vault-v1.json"
+	var content atomic.Value
+	var writes atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sentinel-private-token" {
+			t.Error("missing account token")
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /gists":
+			if value := content.Load(); value != nil {
+				fmt.Fprintf(w, `[{"id":"abc","public":false,"files":{"%s":{"content":%q}}}]`, filename, value.(string))
+			} else {
+				fmt.Fprint(w, "[]")
+			}
+		case "POST /gists", "PATCH /gists/abc":
+			var doc struct {
+				Public *bool
+				Files  map[string]struct{ Content string }
+			}
+			if json.NewDecoder(r.Body).Decode(&doc) != nil || r.Method == "POST" && (doc.Public == nil || *doc.Public) {
+				t.Error("expected secret gist")
+			}
+			content.Store(doc.Files[filename].Content)
+			writes.Add(1)
+		default:
+			t.Error("unexpected API request")
+			w.WriteHeader(400)
+		}
+	}))
+	defer api.Close()
+	fresh := func() *fixture {
+		f := newFixture(t)
+		configureGitHubWorkspace(t, f.service.Dir)
+		f.server.gistBaseURL = api.URL
+		return f
+	}
+	origin := fresh()
+	input := map[string]any{"enabled": false, "endpoint": "https://acct.example", "bucket": "images", "public_base_url": "https://cdn.example", "access_key_id": "id-SENTINEL", "secret_access_key": "secret-SENTINEL"}
+	origin.request("POST", "/api/cloudflare/config", input, 200)
+	delete(input, "access_key_id")
+	delete(input, "secret_access_key")
+	input["public_base_url"] = "https://updated.example"
+	origin.request("POST", "/api/cloudflare/config", input, 200)
+	if writes.Load() != 2 {
+		t.Fatal("did not sync saved pair")
+	}
+	for _, trigger := range []string{"config", "credentials", "sync", "bucket"} {
+		t.Run(trigger, func(t *testing.T) {
+			f := fresh()
+			switch trigger {
+			case "config":
+				f.request("GET", "/api/cloudflare/config", nil, 200)
+			case "credentials":
+				f.request("POST", "/api/cloudflare/credentials", map[string]any{}, 200)
+			case "sync":
+				f.request("POST", "/api/cloudflare/sync", map[string]any{"dry_run": true}, 400)
+			case "bucket":
+				if err := os.WriteFile(filepath.Join(f.service.Dir, "config.json"), []byte(`{"backend":"github","owner":"other","name":"gallery","branch":"main","cloudflare":{"enabled":true,"endpoint":"https://ACCT.example/","bucket":"images","public_base_url":"https://local.example"}}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+				f.request("GET", "/api/cloudflare/config", nil, 200)
+			}
+			got, found, err := credential.LoadR2(t.Context(), f.service.Dir)
+			if err != nil || !found || got.SecretAccessKey != "secret-SENTINEL" {
+				t.Fatalf("restore failed: %v", err)
+			}
+			if pair, ok, err := credential.LoadSharedR2(t.Context(), f.service.Dir, "https://acct.example", "images"); err != nil || !ok || pair != got {
+				t.Fatal("missing shared credentials")
+			}
+			cfg, err := f.service.CloudflareSettings(t.Context())
+			if err != nil || !cfg.CredentialsConfigured || cfg.Bucket != "images" {
+				t.Fatal("missing restored settings")
+			}
+			if trigger == "bucket" {
+				if !cfg.Enabled || cfg.PublicBaseURL != "https://local.example" || cfg.Endpoint != "https://ACCT.example/" {
+					t.Error("overwrote local settings")
+				}
+			} else if cfg.Enabled || cfg.PublicBaseURL != "https://updated.example" {
+				t.Error("missing repo settings")
+			}
+			data, err := os.ReadFile(filepath.Join(f.service.Dir, "config.json"))
+			if err != nil || bytes.Contains(data, []byte("SENTINEL")) {
+				t.Error("unsafe config")
+			}
+		})
+	}
+}
+
+func TestCloudflareGistFailureDoesNotBreakLocalSettings(t *testing.T) {
+	t.Setenv("TOUKO_R2_ACCESS_KEY_ID", "")
+	t.Setenv("TOUKO_R2_SECRET_ACCESS_KEY", "")
+	for _, status := range []int{401, 403, 404, 500} {
+		f := newFixture(t)
+		configureGitHubWorkspace(t, f.service.Dir)
+		var calls atomic.Int32
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			http.Error(w, "secret-SENTINEL", status)
+		}))
+		f.server.gistBaseURL = api.URL
+		f.request("GET", "/api/cloudflare/config", nil, 200)
+		f.request("POST", "/api/cloudflare/credentials", map[string]any{}, 200)
+		if calls.Load() != 1 {
+			t.Error("restore did not run exactly once")
+		}
+		out := f.request("POST", "/api/cloudflare/config", map[string]any{"access_key_id": "local", "secret_access_key": "secret-SENTINEL"}, 200)
+		api.Close()
+		if calls.Load() != 2 || strings.Contains(out.Body.String(), "SENTINEL") {
+			t.Error("unsafe Gist failure")
+		}
+		if pair, ok, err := credential.LoadR2(t.Context(), f.service.Dir); err != nil || !ok || pair.AccessKeyID != "local" {
+			t.Error("lost saved credentials")
+		}
+	}
+}
+
+func TestCloudflareGistOfflineAndTimeout(t *testing.T) {
+	t.Setenv("TOUKO_R2_ACCESS_KEY_ID", "")
+	t.Setenv("TOUKO_R2_SECRET_ACCESS_KEY", "")
+	f := newFixture(t)
+	configureGitHubWorkspace(t, f.service.Dir)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	}))
+	f.server.gistBaseURL = api.URL
+	f.server.tryRestoreCloudflareFromGist(ctx)
+	api.Close()
+	if _, ok, err := credential.LoadR2(t.Context(), f.service.Dir); ok || err != nil {
+		t.Error("unexpected credentials after interrupted restore")
+	}
+	f.request("POST", "/api/cloudflare/config", map[string]any{"access_key_id": "local", "secret_access_key": "stored"}, 200)
+	if pair, ok, err := credential.LoadR2(t.Context(), f.service.Dir); !ok || err != nil || pair.AccessKeyID != "local" {
+		t.Error("offline save failed")
+	}
+}
+
+func TestCloudflareGistRestoreCannotReplaceConcurrentSave(t *testing.T) {
+	t.Setenv("TOUKO_R2_ACCESS_KEY_ID", "")
+	t.Setenv("TOUKO_R2_SECRET_ACCESS_KEY", "")
+	f := newFixture(t)
+	configureGitHubWorkspace(t, f.service.Dir)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := credential.SaveR2(r.Context(), f.service.Dir, credential.R2Pair{AccessKeyID: "local", SecretAccessKey: "saved"}); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprintf(w, `[{"id":"abc","public":false,"files":{"touko-r2-vault-v1.json":{"content":%q}}}]`, `{"version":1,"repos":{"owner/gallery":{"enabled":false,"endpoint":"https://acct.example","bucket":"photos","public_base_url":"","access_key_id":"remote","secret_access_key":"remote-secret","updated_at":"2026-01-01T00:00:00Z"}},"buckets":{}}`)
+	}))
+	defer api.Close()
+	f.server.gistBaseURL = api.URL
+	got := decodeCloudflareCredentials(t, f.request("POST", "/api/cloudflare/credentials", map[string]any{}, 200))
+	if got.AccessKeyID != "local" {
+		t.Fatal("restore replaced a local save")
+	}
+}
+
 func TestCloudflareConfigEndpointRoundTrip(t *testing.T) {
 	t.Setenv("TOUKO_R2_ACCESS_KEY_ID", "")
 	t.Setenv("TOUKO_R2_SECRET_ACCESS_KEY", "")
@@ -893,8 +1055,11 @@ func TestCloudflareConfigEndpointIsMemberScoped(t *testing.T) {
 	if root["enabled"] != false || root["credentials_configured"] != false || root["bucket"] != "" {
 		t.Fatalf("member settings leaked into the root workspace: %v", root)
 	}
-	if _, err := os.Stat(filepath.Join(f.service.Dir, "cloudflare")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("root workspace gained member credential state: %v", err)
+	if _, err := os.Stat(filepath.Join(f.service.Dir, "cloudflare", "credentials.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("root workspace gained member credentials: %v", err)
+	}
+	if _, found, err := credential.LoadSharedR2(t.Context(), f.service.Dir, "https://member.r2.cloudflarestorage.com", "member-bucket"); err != nil || !found {
+		t.Fatalf("missing shared bucket credentials: %v", err)
 	}
 	memberPair, found, err := credential.LoadR2(t.Context(), target.service.Dir)
 	if err != nil || !found || memberPair.AccessKeyID != "member-access-SENTINEL" {

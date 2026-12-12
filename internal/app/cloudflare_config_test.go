@@ -404,6 +404,49 @@ func TestCloudflareSettingsKeepSavedCredentialsAndRejectPartialPairs(t *testing.
 	}
 }
 
+func TestCloudflareSharedCredentials(t *testing.T) {
+	t.Setenv("TOUKO_R2_ACCESS_KEY_ID", "")
+	t.Setenv("TOUKO_R2_SECRET_ACCESS_KEY", "")
+	ctx := t.Context()
+	first := &Service{Dir: t.TempDir()}
+	second := &Service{Dir: filepath.Join(first.Dir, "workspaces", strings.Repeat("e", 64))}
+	if err := os.MkdirAll(second.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*Service{first, second} {
+		writeCloudflareConfigTestFile(t, s.Dir, cloudflareConfigJSON(""))
+	}
+	in := CloudflareConfigInput{Endpoint: "https://acct.example", Bucket: "images", AccessKeyID: "shared", SecretAccessKey: "secret"}
+	if _, err := first.UpdateCloudflareSettings(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	in.AccessKeyID, in.SecretAccessKey = "", ""
+	view, err := second.UpdateCloudflareSettings(ctx, in)
+	if err != nil || !view.CredentialsConfigured {
+		t.Fatalf("shared readiness: %v %v", view, err)
+	}
+	check := func(autofill, resolved string) {
+		t.Helper()
+		got, err := second.CloudflareCredentials(ctx)
+		if err != nil || got.AccessKeyID != autofill {
+			t.Errorf("wrong autofill: %v", err)
+		}
+		pair, err := credential.ResolveR2(ctx, second.Dir)
+		if (err != nil) != (resolved == "") || pair.AccessKeyID != resolved {
+			t.Errorf("wrong sync credentials: %v", err)
+		}
+	}
+	check("shared", "shared")
+	t.Setenv("TOUKO_R2_ACCESS_KEY_ID", "env")
+	check("", "")
+	t.Setenv("TOUKO_R2_SECRET_ACCESS_KEY", "env-secret")
+	check("env", "env")
+	if err := credential.SaveR2(ctx, second.Dir, credential.R2Pair{AccessKeyID: "workspace", SecretAccessKey: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	check("workspace", "env")
+}
+
 func TestCloudflareSettingsAreWorkspaceScoped(t *testing.T) {
 	t.Setenv("TOUKO_R2_ACCESS_KEY_ID", "")
 	t.Setenv("TOUKO_R2_SECRET_ACCESS_KEY", "")

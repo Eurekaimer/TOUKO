@@ -20,7 +20,6 @@ import (
 	"sync"
 
 	"github.com/Eurekaimer/TOUKO/internal/app"
-	"github.com/Eurekaimer/TOUKO/internal/credential"
 	"github.com/Eurekaimer/TOUKO/internal/domain"
 	"github.com/Eurekaimer/TOUKO/internal/github"
 	"github.com/Eurekaimer/TOUKO/internal/repository"
@@ -66,6 +65,10 @@ type Server struct {
 	// authResolve is the process-wide credential lookup. The root Server owns
 	// it so every workspace observes the same refreshed gh identity.
 	authResolve func(context.Context) (string, string, error)
+	// Vault writes share one account across workspaces; restore is per workspace.
+	gistBaseURL string
+	gistWriteMu sync.Mutex
+	gistRestore sync.Once
 	// login, like auth, is authoritative on the root Server only.
 	login *loginManager
 }
@@ -220,8 +223,8 @@ func (s *Server) r2Secrets() []string {
 	if s.service == nil {
 		return nil
 	}
-	pair, found, err := credential.LoadR2(context.Background(), s.service.Dir)
-	if err != nil || !found {
+	pair, err := s.service.CloudflareCredentials(context.Background())
+	if err != nil || pair.Source == "none" {
 		return nil
 	}
 	return []string{pair.AccessKeyID, pair.SecretAccessKey}

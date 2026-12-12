@@ -438,6 +438,9 @@ func (s *Server) selectRepository(w http.ResponseWriter, r *http.Request) (any, 
 	if err := s.spaces.remember(target.workspaceID); err != nil {
 		return nil, err
 	}
+	if location.Backend == "github" {
+		target.tryRestoreCloudflareFromGist(ctx)
+	}
 	return map[string]any{"url": workspaceURL(target.workspaceID), "location": location}, nil
 }
 func (s *Server) assetURL(r *http.Request, selector string) (any, error) {

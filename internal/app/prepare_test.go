@@ -35,6 +35,31 @@ func preparedPng(t *testing.T, name string) PreparedInput {
 	return item
 }
 
+func TestPrepareInputTitle(t *testing.T) {
+	payload := preparedPng(t, "original.png").Payload
+	override, empty := "  custom.jpg ", ""
+	for _, tc := range []struct {
+		name, original, title string
+		override              *string
+	}{
+		{"dir/photo.png", "photo.png", "photo", nil},
+		{"sunset.v2.JPEG", "sunset.v2.JPEG", "sunset.v2", nil},
+		{"x.jpg", "x.jpg", "x", nil},
+		{"x.Gif", "x.Gif", "x", nil},
+		{".x.webp", ".x.webp", ".x", nil},
+		{".png", ".png", ".png", nil},
+		{"x.bmp", "x.bmp", "x.bmp", nil},
+		{"", "stdin.png", "stdin", nil},
+		{"photo.png", "photo.png", override, &override},
+		{"photo.png", "photo.png", "", &empty},
+	} {
+		item, err := PrepareInput(payload, tc.name, AddOptions{Title: tc.override})
+		if err != nil || item.Asset.OriginalName != tc.original || item.Asset.Title != tc.title {
+			t.Errorf("%q: original=%q title=%q err=%v", tc.name, item.Asset.OriginalName, item.Asset.Title, err)
+		}
+	}
+}
+
 func TestPrepareInputKeepsIdentityAndMetadata(t *testing.T) {
 	item := preparedPng(t, "旧图 无后缀")
 	a := item.Asset

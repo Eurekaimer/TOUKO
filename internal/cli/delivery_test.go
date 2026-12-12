@@ -69,7 +69,7 @@ func TestMarkdownAndProspectiveURL(t *testing.T) {
 	}
 	imagePath := views[0].Asset.Path
 	if strings.Contains(imagePath, "/") || !repository.IsTimestampObjectPath(imagePath, "png") ||
-		out != `![a\[b\]\\c.png](https://cdn.jsdelivr.net/gh/example/gallery@feature%2Fdemo/`+imagePath+")\n" {
+		out != `![a\[b\]\\c](https://cdn.jsdelivr.net/gh/example/gallery@feature%2Fdemo/`+imagePath+")\n" {
 		t.Fatalf("unexpected Markdown for the staged timestamp path %q: %s", imagePath, out)
 	}
 	exit, out, stderr = deliveryRun(t, dir, nil, "url", views[0].Asset.ID.String(), "--provider", "github", "--json")

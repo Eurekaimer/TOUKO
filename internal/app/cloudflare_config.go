@@ -39,8 +39,8 @@ type CloudflareConfigInput struct {
 // CloudflareCredentialsView is the explicit settings-autofill response. It is
 // the only API value that carries the effective R2 pair; callers must return it
 // only on the same-origin, CSRF-protected credentials endpoint. Source is
-// "saved" for this workspace's private file, "environment" for a complete
-// process pair, or "none" when neither is configured.
+// "saved" for a workspace or shared file, "environment" for a complete
+// process pair, or "none" when no usable pair is configured.
 type CloudflareCredentialsView struct {
 	AccessKeyID     string `json:"access_key_id"`
 	SecretAccessKey string `json:"secret_access_key"`
@@ -106,28 +106,46 @@ func (s *Service) CloudflareCredentials(ctx context.Context) (CloudflareCredenti
 	if err != nil {
 		return CloudflareCredentialsView{}, err
 	}
-	if found {
-		return CloudflareCredentialsView{
-			AccessKeyID:     pair.AccessKeyID,
-			SecretAccessKey: pair.SecretAccessKey,
-			Source:          "saved",
-		}, nil
+	source := "saved"
+	if !found {
+		pair, found, err = credential.EnvironmentR2()
+		if err != nil {
+			return CloudflareCredentialsView{Source: "none"}, nil
+		}
+		if found {
+			source = "environment"
+		} else {
+			cfg, err := s.readCloudflareConfig(ctx)
+			if err != nil {
+				return CloudflareCredentialsView{}, err
+			}
+			pair, found, err = credential.LoadSharedR2(ctx, s.Dir, cfg.Endpoint, cfg.Bucket)
+			if err != nil {
+				return CloudflareCredentialsView{}, err
+			}
+			if !found {
+				return CloudflareCredentialsView{Source: "none"}, nil
+			}
+		}
 	}
-	pair, found, err = credential.EnvironmentR2()
-	if err != nil || !found {
-		return CloudflareCredentialsView{Source: "none"}, nil
-	}
-	return CloudflareCredentialsView{
-		AccessKeyID:     pair.AccessKeyID,
-		SecretAccessKey: pair.SecretAccessKey,
-		Source:          "environment",
-	}, nil
+	return CloudflareCredentialsView{AccessKeyID: pair.AccessKeyID, SecretAccessKey: pair.SecretAccessKey, Source: source}, nil
 }
 
 // UpdateCloudflareSettings durably writes the optional cloudflare block while
 // preserving every other config.json field as a JSON value. It never contacts
 // Cloudflare, syncs or uploads: saving settings only changes local state.
 func (s *Service) UpdateCloudflareSettings(ctx context.Context, in CloudflareConfigInput) (CloudflareConfigView, error) {
+	return s.updateCloudflareSettings(ctx, in, nil)
+}
+
+// RestoreCloudflareSettings rejects stale remote reads under the same lock
+// used by settings saves, including writes from another TOUKO process.
+func (s *Service) RestoreCloudflareSettings(ctx context.Context, in CloudflareConfigInput, expected CloudflareConfigView) error {
+	_, err := s.updateCloudflareSettings(ctx, in, &expected)
+	return err
+}
+
+func (s *Service) updateCloudflareSettings(ctx context.Context, in CloudflareConfigInput, expected *CloudflareConfigView) (CloudflareConfigView, error) {
 	if err := ctx.Err(); err != nil {
 		return CloudflareConfigView{}, err
 	}
@@ -156,9 +174,33 @@ func (s *Service) UpdateCloudflareSettings(ctx context.Context, in CloudflareCon
 		return CloudflareConfigView{}, err
 	}
 	defer unlock()
+	if expected != nil {
+		current, err := s.CloudflareSettings(ctx)
+		if err != nil || current != *expected || current.CredentialsConfigured {
+			return current, err
+		}
+		if _, found, err := credential.LoadR2(ctx, s.Dir); err != nil || found {
+			return current, err
+		}
+		if _, found, err := credential.EnvironmentR2(); err != nil || found {
+			return current, err
+		}
+	}
 	fields, err := s.readConfigFields(ctx)
 	if err != nil {
 		return CloudflareConfigView{}, err
+	}
+	if expected != nil && fields["cloudflare"] != nil {
+		// Even an otherwise empty block may explicitly opt out of mirroring.
+		var existing struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := json.Unmarshal(fields["cloudflare"], &existing); err != nil {
+			return CloudflareConfigView{}, cloudflareSettingsInvalid("invalid Cloudflare settings")
+		}
+		if existing.Enabled != nil {
+			cfg.Enabled = *existing.Enabled
+		}
 	}
 	// Credentials are replaced first: if that write fails the validated config
 	// file is untouched, so the mirror cannot become enabled with a half-saved
@@ -179,6 +221,9 @@ func (s *Service) UpdateCloudflareSettings(ctx context.Context, in CloudflareCon
 	}
 	if err := atomicfile.Write(ctx, filepath.Join(s.Dir, "config.json"), append(encoded, '\n'), 0600); err != nil {
 		return CloudflareConfigView{}, cloudflareSettingsInvalid("the workspace configuration could not be written: " + err.Error())
+	}
+	if hasAccess && cfg.Endpoint != "" && cfg.Bucket != "" {
+		_ = credential.SaveSharedR2(ctx, s.Dir, cfg.Endpoint, cfg.Bucket, pair)
 	}
 	return s.cloudflareConfigView(ctx, cfg), nil
 }

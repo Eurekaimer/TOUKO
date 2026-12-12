@@ -254,7 +254,7 @@ func TestRunStdinBatchAndReset(t *testing.T) {
 		t.Fatalf("id-only output %q: %v", id, err)
 	}
 	views := assetList(t, invoke(dir, nil, "ls", "--json"))
-	if len(views) != 1 || views[0].Asset.OriginalName != "stdin.png" || views[0].Asset.Title != "stdin.png" {
+	if len(views) != 1 || views[0].Asset.OriginalName != "stdin.png" || views[0].Asset.Title != "stdin" {
 		t.Fatalf("stdin metadata=%+v", views)
 	}
 	succeed(t, invoke(dir, nil, "reset", "--staged"))

@@ -24,6 +24,36 @@ func saveR2Pair(t *testing.T, dir, accessKeyID, secretAccessKey string) {
 	}
 }
 
+func TestSharedR2TargetsAndRoot(t *testing.T) {
+	ctx, root := t.Context(), t.TempDir()
+	dir := filepath.Join(root, "workspaces", strings.Repeat("a1", 32))
+	pair := credential.R2Pair{AccessKeyID: "id", SecretAccessKey: "secret"}
+	for _, bucket := range []string{"one", "two"} {
+		if err := credential.SaveSharedR2(ctx, dir, "https://R2.example/", bucket, pair); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, mode := range map[string]os.FileMode{"cloudflare": 0700, "cloudflare/shared-credentials.json": 0600} {
+		if info, err := os.Stat(filepath.Join(root, path)); err != nil || info.Mode().Perm() != mode {
+			t.Errorf("permissions %s: %v %v", path, info, err)
+		}
+	}
+	for _, from := range []string{root, filepath.Join(root, "workspaces", strings.Repeat("b", 64))} {
+		got, found, err := credential.LoadSharedR2(ctx, from, "https://r2.example", "one")
+		if err != nil || !found || got != pair {
+			t.Errorf("shared pair: found=%t err=%v", found, err)
+		}
+	}
+	for _, from := range []string{filepath.Join(root, "workspaces", "short"), filepath.Join(root, "workspaces", strings.Repeat("A", 64)), filepath.Join(root, "other", strings.Repeat("a", 64))} {
+		if _, found, err := credential.LoadSharedR2(ctx, from, "https://r2.example", "one"); err != nil || found {
+			t.Error("escaped state directory")
+		}
+	}
+	if _, found, err := credential.LoadSharedR2(ctx, dir, "https://r2.example", "other"); err != nil || found {
+		t.Error("crossed bucket boundary")
+	}
+}
+
 func TestResolveR2PrefersEnvironmentThenWorkspaceFile(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

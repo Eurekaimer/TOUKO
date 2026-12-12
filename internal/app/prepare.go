@@ -129,6 +129,11 @@ func PrepareInput(result image.Result, name string, opts AddOptions) (PreparedIn
 	title := original
 	if opts.Title != nil {
 		title = *opts.Title
+	} else if ext := filepath.Ext(original); len(ext) < len(original) {
+		switch strings.ToLower(ext) {
+		case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+			title = strings.TrimSuffix(original, ext)
+		}
 	}
 	now := time.Now().UTC()
 	a := domain.Asset{ID: id, Namespace: ns, Object: result.Object, OriginalName: original, Title: title, Tags: normalize(opts.Tags), Collections: normalize(opts.Collections), CreatedAt: now, UpdatedAt: now}

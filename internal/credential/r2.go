@@ -58,6 +58,9 @@ func ResolveR2(ctx context.Context, dir string) (R2Pair, error) {
 		return pair, nil
 	}
 	stored, found, err := LoadR2(ctx, dir)
+	if err == nil && !found {
+		stored, found, err = sharedR2ForWorkspace(ctx, dir)
+	}
 	if err != nil {
 		return R2Pair{}, err
 	}
@@ -106,34 +109,43 @@ func LoadR2(ctx context.Context, dir string) (R2Pair, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return R2Pair{}, false, err
 	}
-	path := r2CredentialsPath(dir)
-	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return R2Pair{}, false, nil
-	}
-	if err != nil {
-		return R2Pair{}, false, errors.New("workspace Cloudflare R2 credentials are unreadable")
-	}
-	if !info.Mode().IsRegular() || info.Size() > r2CredentialsLimit {
-		return R2Pair{}, false, errors.New("workspace Cloudflare R2 credential file is invalid")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return R2Pair{}, false, errors.New("workspace Cloudflare R2 credentials are unreadable")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
 	var stored r2CredentialsFile
-	if err := decoder.Decode(&stored); err != nil {
-		return R2Pair{}, false, errors.New("workspace Cloudflare R2 credential file is invalid")
+	found, err := readR2File(r2CredentialsPath(dir), r2CredentialsLimit, &stored)
+	if err != nil || !found {
+		return R2Pair{}, false, err
 	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return R2Pair{}, false, errors.New("workspace Cloudflare R2 credential file is invalid")
-	}
-	if stored.Version != r2CredentialsVersion || !validR2Value(stored.AccessKeyID) || !validR2Value(stored.SecretAccessKey) {
+	if !stored.valid() {
 		return R2Pair{}, false, errors.New("workspace Cloudflare R2 credential file is invalid")
 	}
 	return R2Pair{AccessKeyID: stored.AccessKeyID, SecretAccessKey: stored.SecretAccessKey}, true, nil
+}
+
+func (f r2CredentialsFile) valid() bool {
+	return f.Version == r2CredentialsVersion && validR2Value(f.AccessKeyID) && validR2Value(f.SecretAccessKey)
+}
+
+func readR2File(path string, limit int64, dest any) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, errors.New("workspace Cloudflare R2 credentials are unreadable")
+	}
+	invalid := errors.New("workspace Cloudflare R2 credential file is invalid")
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return false, invalid
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, errors.New("workspace Cloudflare R2 credentials are unreadable")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(dest) != nil || !errors.Is(decoder.Decode(&struct{}{}), io.EOF) {
+		return false, invalid
+	}
+	return true, nil
 }
 
 // SaveR2 atomically replaces the private workspace credential file. The file is
@@ -147,12 +159,8 @@ func SaveR2(ctx context.Context, dir string, pair R2Pair) error {
 		return err
 	}
 	path := r2CredentialsPath(dir)
-	base := filepath.Dir(path)
-	if err := os.MkdirAll(base, 0700); err != nil {
-		return fmt.Errorf("cannot create the Cloudflare credential directory: %w", err)
-	}
-	if err := os.Chmod(base, 0700); err != nil {
-		return fmt.Errorf("cannot secure the Cloudflare credential directory: %w", err)
+	if err := secureR2Directory(filepath.Dir(path)); err != nil {
+		return err
 	}
 	data, err := json.Marshal(r2CredentialsFile{
 		Version:         r2CredentialsVersion,
@@ -166,6 +174,17 @@ func SaveR2(ctx context.Context, dir string, pair R2Pair) error {
 		return fmt.Errorf("cannot save the workspace Cloudflare R2 credentials: %w", err)
 	}
 	return nil
+}
+
+func secureR2Directory(base string) error {
+	if err := os.MkdirAll(base, 0700); err != nil {
+		return fmt.Errorf("cannot create the Cloudflare credential directory: %w", err)
+	}
+	info, err := os.Lstat(base)
+	if err != nil || !info.IsDir() {
+		return errors.New("invalid Cloudflare credential directory")
+	}
+	return os.Chmod(base, 0700)
 }
 
 // ValidateR2Pair validates a pair without reading the environment or the
