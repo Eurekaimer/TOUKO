@@ -10,7 +10,7 @@ import (
 )
 
 func main() {
-	stateDir := flag.String("state-dir", "", "Local workspace directory (same selection rules as touko)")
+	stateDir := flag.String("state-dir", "", "Local workspace directory (only the first launch selects it; later launches focus TOUKO)")
 	port := flag.Int("port", 0, "Loopback HTTP port (0 selects an available port)")
 	showVersion := flag.Bool("version", false, "Show version and source commit without opening a window")
 	flag.Parse()

@@ -22,6 +22,7 @@ type Host struct {
 	done        chan struct{}
 	serveErr    error
 	connections sync.WaitGroup
+	beginOnce   sync.Once
 	closeOnce   sync.Once
 	closeErr    error
 	handler     *Server
@@ -81,18 +82,29 @@ func (h *Host) Wait(ctx context.Context) error {
 	}
 }
 
+// BeginShutdown cancels requests and drops idle connections without waiting
+// for handlers. The owner must still call Close before closing the service.
+func (h *Host) BeginShutdown() {
+	h.beginOnce.Do(func() {
+		h.cancel()
+		h.server.SetKeepAlivesEnabled(false)
+	})
+}
+
 func (h *Host) Close() error {
 	h.closeOnce.Do(func() {
-		h.cancel()
+		h.BeginShutdown()
 		// The device flow is background work, not an HTTP handler, and a cancel
 		// request may be waiting on it. Stop and join it before waiting for
 		// connections so exiting TOUKO never orphans gh or deadlocks shutdown.
 		h.handler.shutdownLogin()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdown, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
 		h.closeErr = h.server.Shutdown(shutdown)
 		if h.closeErr != nil {
-			_ = h.server.Close()
+			// A speculative WebKit connection may never send its headers.
+			// Reaching the grace limit is normal if forced close succeeds.
+			h.closeErr = h.server.Close()
 		}
 		// Serve cannot deliver another StateNew after it has returned.
 		<-h.done

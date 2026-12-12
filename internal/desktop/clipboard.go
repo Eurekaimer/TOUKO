@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -58,7 +57,7 @@ type clipboardFile struct {
 	Size int64  `json:"size"`
 }
 
-// clipboardBatch is the result of DesktopClipboard.Read.
+// clipboardBatch is shared by DesktopClipboard.Read and DesktopDialog.PickImages.
 type clipboardBatch struct {
 	Token string          `json:"token"`
 	Files []clipboardFile `json:"files"`
@@ -149,6 +148,10 @@ func (b *clipboardBridge) Read(ctx context.Context) (clipboardBatch, error) {
 	if err != nil {
 		return clipboardBatch{}, err
 	}
+	return b.stage(ctx, sources)
+}
+
+func (b *clipboardBridge) stage(ctx context.Context, sources []clipboardSource) (clipboardBatch, error) {
 	state, err := b.snapshot(ctx, sources)
 	if err != nil {
 		return clipboardBatch{}, err
@@ -156,7 +159,7 @@ func (b *clipboardBridge) Read(ctx context.Context) (clipboardBatch, error) {
 	if !b.install(state) {
 		return clipboardBatch{}, errors.New("desktop clipboard is unavailable")
 	}
-	return clipboardBatch{Token: state.token, Files: append([]clipboardFile(nil), state.files...)}, nil
+	return clipboardBatch{Token: state.token, Files: state.files}, nil
 }
 
 // Release forgets a batch. It is idempotent: unknown, expired and already
@@ -193,7 +196,7 @@ func (b *clipboardBridge) requireCaller(ctx context.Context, pasting bool) error
 	if mygo.CallerWindow(ctx) != window || mygo.CallerPage(ctx) != page {
 		return errors.New("clipboard access is only available to TOUKO")
 	}
-	if originOnly(page.URL()) != b.origin {
+	if webOrigin(page.URL()) != b.origin {
 		return errors.New("clipboard access is only available to TOUKO")
 	}
 	if !pasting {
@@ -212,14 +215,6 @@ func (b *clipboardBridge) requireCaller(ctx context.Context, pasting bool) error
 		return errors.New("open the upload dialog before pasting from the clipboard")
 	}
 	return nil
-}
-
-func originOnly(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil {
-		return ""
-	}
-	return u.Scheme + "://" + u.Host
 }
 
 // clipboardSources discovers one representation of the clipboard. A local file
@@ -251,14 +246,7 @@ func clipboardSources() ([]clipboardSource, error) {
 	if !offered(transfer.PNG) {
 		return nil, errNoClipboardImage
 	}
-	data, err := mygo.Clipboard.Read(transfer.PNG)
-	if err != nil {
-		if errors.Is(err, transfer.ErrFormat) {
-			return nil, errNoClipboardImage
-		}
-		return nil, fmt.Errorf("read clipboard image: %w", err)
-	}
-	raw, err := data.Read(transfer.PNG)
+	raw, err := mygo.Clipboard.ReadFormat(transfer.PNG)
 	if err != nil {
 		if errors.Is(err, transfer.ErrFormat) {
 			return nil, errNoClipboardImage
@@ -282,6 +270,9 @@ type clipboardSource struct {
 // fileSources validates the clipboard's file list without following symlinks
 // and without opening anything yet.
 func fileSources(paths []string) ([]clipboardSource, error) {
+	if len(paths) > maxClipboardFiles {
+		return nil, fmt.Errorf("at most %d images can be selected at once", maxClipboardFiles)
+	}
 	sources := make([]clipboardSource, 0, len(paths))
 	for _, path := range paths {
 		name := filepath.Base(path)

@@ -83,6 +83,33 @@ func capabilityTarget(token string, index int) string {
 	return parsed.RequestURI()
 }
 
+func TestDialogSelectionUsesPrivateSnapshot(t *testing.T) {
+	bridge := newTestBridge(t)
+	dialog := dialogBridge{clipboard: bridge}
+	dir := t.TempDir()
+	raw := pngBytes(t)
+	path := writeFile(t, dir, "图片.png", raw)
+	batch, err := dialog.selection(t.Context(), []string{path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Files) != 1 || batch.Files[0].Name != "图片.png" || batch.Files[0].URL != capabilityURL(batch.Token, 0) {
+		t.Fatalf("unexpected selection: %+v", batch)
+	}
+	writeFile(t, dir, "图片.png", []byte("not an image"))
+	if _, err := dialog.selection(t.Context(), []string{path}); err == nil || strings.Contains(err.Error(), dir) {
+		t.Fatalf("invalid selection error: %v", err)
+	}
+	empty, err := dialog.selection(t.Context(), nil)
+	if err != nil || empty.Token != "" || len(empty.Files) != 0 || dialog.lastDir != dir {
+		t.Fatalf("cancel lost picker state: %+v, %v, %q", empty, err, dialog.lastDir)
+	}
+	got := get(t, bridge, capabilityTarget(batch.Token, 0), testOrigin, http.MethodGet)
+	if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), raw) {
+		t.Fatal("cancel or source change invalidated the snapshot")
+	}
+}
+
 func TestClipboardSnapshotWithoutExtensionServesOriginalBytes(t *testing.T) {
 	bridge := newTestBridge(t)
 	dir := t.TempDir()
@@ -260,8 +287,8 @@ func TestClipboardBatchRejectsEmptyAndTooManyFiles(t *testing.T) {
 	for n := range maxClipboardFiles + 1 {
 		paths = append(paths, writeFile(t, dir, "f"+strconv.Itoa(n)+".png", raw))
 	}
-	if _, err := bridge.snapshot(context.Background(), screenshotSources(t, paths...)); err == nil {
-		t.Fatal("snapshot accepted more than the file limit")
+	if _, err := fileSources(paths); err == nil {
+		t.Fatal("accepted more than the file limit")
 	}
 }
 

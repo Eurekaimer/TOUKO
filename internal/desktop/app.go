@@ -7,13 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"sync"
 	"sync/atomic"
 
 	"github.com/Eurekaimer/TOUKO/internal/app"
-	"github.com/Eurekaimer/TOUKO/internal/browser"
 	"github.com/Eurekaimer/TOUKO/internal/webview"
 	"github.com/egoist/mygo"
 )
@@ -47,7 +45,9 @@ type session struct {
 	// quitting tells the close handler to let the window close: MyGo abandons
 	// the whole quit when any window refuses, so hiding must stop once the user
 	// has actually asked to leave.
-	quitting *atomic.Bool
+	quitting  *atomic.Bool
+	beginQuit func()
+	ctx       context.Context
 }
 
 // Run must run on the main goroutine: MyGo drives the OS webview on that thread.
@@ -56,11 +56,15 @@ type session struct {
 // keeps running; quitting — from the tray menu, the window manager, or a signal
 // — cancels and joins requests before closing SQLite.
 func Run(stateDir string, port int, output io.Writer) (err error) {
+	mygo.App.SetName("TOUKO")
+	if !mygo.App.RequestSingleInstanceLock() {
+		return nil
+	}
 	// MyGo owns OS signal handling and its native quit event loop.
 	ctx, cancelRequests := context.WithCancel(context.Background())
 	defer cancelRequests()
 	if !mygo.WebViewAvailable() {
-		return fmt.Errorf("MyGo requires the system webview: GTK 3 and WebKitGTK 4.1 on Linux, WebView2 on Windows, or WKWebView on macOS")
+		return errors.New("MyGo requires the system webview: GTK 4.14+ and WebKitGTK 6.0 on Linux, WebView2 on Windows, or WKWebView on macOS")
 	}
 	dir, err := app.StateDir(stateDir)
 	if err != nil {
@@ -80,7 +84,6 @@ func Run(stateDir string, port int, output io.Writer) (err error) {
 		return err
 	}
 
-	mygo.App.SetName("TOUKO")
 	// The capability protocol must exist before the window that fetches it.
 	clipboard, err := newClipboardBridge(host.URL)
 	if err != nil {
@@ -91,20 +94,44 @@ func Run(stateDir string, port int, output io.Writer) (err error) {
 	var quitting atomic.Bool
 	var watcher sync.WaitGroup
 	defer func() { cancel(); watcher.Wait() }()
-	defer mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+	beginQuit := func() {
 		quitting.Store(true)
+		cancelRequests()
 		cancel()
+		host.BeginShutdown()
+	}
+	defer mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { beginQuit() })()
+	defer mygo.App.OnQuitCanceled(func() { quitting.Store(false) })()
+
+	// Both callbacks run on MyGo's main thread. An activation queued during
+	// app.Open can be delivered before our WhenReady callback.
+	var window *mygo.Window
+	var pendingFocus bool
+	defer mygo.App.OnSecondInstance(func(_ []string, _ string) {
+		if window == nil {
+			pendingFocus = true
+			return
+		}
+		showWindow(window)
 	})()
 	mygo.App.WhenReady(func() {
-		window := openWindow(host.URL)
+		window = openWindow(host.URL, nil)
+		if pendingFocus {
+			showWindow(window)
+		}
 		if iconErr := window.SetIcon(windowIcon); iconErr != nil {
 			fmt.Fprintf(output, "Window icon unavailable: %v\n", iconErr)
 		}
 		mygo.BindAs("DesktopClipboard", clipboard)
+		mygo.BindAs("DesktopDialog", &dialogBridge{window: window, clipboard: clipboard})
+		mygo.BindAs("DesktopShell", shellBridge{})
 		if attachErr := clipboard.attach(window, window.Page()); attachErr != nil {
 			fmt.Fprintf(output, "Clipboard paste unavailable: %v\n", attachErr)
 		}
-		ready := session{window: window, loopback: host.URL, stateDir: dir, output: output, quitting: &quitting}
+		ready := session{
+			window: window, loopback: host.URL, stateDir: dir, output: output,
+			quitting: &quitting, beginQuit: beginQuit, ctx: ctx,
+		}
 		// Hiding is only offered when the tray can bring the window back. Without
 		// a tray host the window keeps ending the process, so the app can never
 		// end up running with no way to reach it.
@@ -133,30 +160,33 @@ func (s session) onClose(event *mygo.CloseEvent) {
 	fmt.Fprintf(s.output, "Window hidden; still serving %s.\n", s.loopback)
 }
 
-// addTray installs the notification-area icon. AppIndicator opens the menu on
-// click and reports no click event of its own, so reopening the window has to
-// be one of the menu items.
+// addTray always offers a menu action for hosts that do not forward clicks.
 func (s session) addTray() error {
 	// Failures are reported on stdout: the window may be hidden when an item is
 	// chosen, so a silent no-op would look like a broken menu.
-	launch := func(what, target string) func(*mygo.MenuItem, *mygo.Window) {
+	launch := func(what string, open func() error) func(*mygo.MenuItem, *mygo.Window) {
 		return func(*mygo.MenuItem, *mygo.Window) {
-			if err := browser.Open(context.Background(), target); err != nil {
-				fmt.Fprintf(s.output, "Could not open %s: %v\n", what, err)
-			}
+			go func() {
+				if err := open(); err != nil {
+					fmt.Fprintf(s.output, "Could not open %s: %v\n", what, err)
+				}
+			}()
 		}
 	}
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{ID: "show", Label: "显示主窗口", Click: func(*mygo.MenuItem, *mygo.Window) {
-			s.window.Show()
-			s.window.Focus()
+			showWindow(s.window)
 		}},
-		{ID: "open-browser", Label: "在浏览器中打开", Click: launch("the browser", s.loopback)},
-		{ID: "open-state", Label: "打开工作区目录", Click: launch("the workspace directory", s.stateDir)},
+		{ID: "open-browser", Label: "在浏览器中打开", Click: launch("the browser", func() error {
+			return mygo.Shell.OpenExternal(s.loopback)
+		})},
+		{ID: "open-state", Label: "打开工作区目录", Click: launch("the workspace directory", func() error {
+			return openLocalPath(s.ctx, s.stateDir)
+		})},
 		{Type: mygo.MenuItemSeparator},
 		{ID: "quit", Label: "退出 TOUKO", Click: func(*mygo.MenuItem, *mygo.Window) {
+			s.beginQuit()
 			fmt.Fprintf(s.output, "Quitting from the tray icon.\n")
-			s.quitting.Store(true)
 			mygo.App.Quit()
 		}},
 	})
@@ -164,23 +194,21 @@ func (s session) addTray() error {
 	if err != nil {
 		return err
 	}
-	// A single click opens the window where the platform reports tray clicks
-	// (macOS menu bar, Windows notification area). On Linux the indicator host
-	// shows the menu instead — AppIndicator reports no click event — so there the
-	// first item is the way back to the window.
-	tray.OnClick(func() {
-		s.window.Show()
-		s.window.Focus()
-	})
+	tray.OnClick(func() { showWindow(s.window) })
 	trayMu.Lock()
 	defer trayMu.Unlock()
 	trayHandle, trayMenuRef = tray, menu
 	return nil
 }
 
-func openWindow(origin string) *mygo.Window {
+func showWindow(window *mygo.Window) {
+	window.Show()
+	window.Focus()
+}
+
+func openWindow(origin string, onOpenSameOrigin func(string)) *mygo.Window {
 	window := mygo.NewWindow(mygo.WindowOptions{
-		Title: "TOUKO", URL: origin, Width: 1440, Height: 960,
+		Title: "TOUKO", URL: origin, Width: 1440, Height: 960, StateKey: "main",
 		MinWidth: 390, MinHeight: 600, BackgroundColor: "#fbfaf7",
 		// MyGo refuses Go method calls from an origin it does not trust, so the
 		// clipboard bridge would silently never appear on the page.
@@ -188,12 +216,11 @@ func openWindow(origin string) *mygo.Window {
 	})
 	page := window.Page()
 	page.OnWillNavigate(func(event *mygo.NavigateEvent) {
-		target, err := url.Parse(event.URL)
-		if err != nil || target.Scheme+"://"+target.Host != origin {
+		if webOrigin(event.URL) != origin {
 			event.PreventDefault()
 		}
 	})
-	page.SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
+	page.SetWindowOpenHandler(windowOpenHandler(origin, onOpenSameOrigin))
 	page.SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
 	return window
 }
