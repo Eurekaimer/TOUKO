@@ -14,10 +14,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       CGO_ENABLED: '1'
     steps:
@@ -33,12 +37,12 @@ jobs:
         run: |
           go version
           git --version
-      - name: Test
-        run: go test ./...
-      - name: Race detector
+      - name: Vet and JS syntax check
+        run: |
+          go vet ./...
+          node --check internal/webview/static/app.js
+      - name: Test with race detector
         run: go test -race ./...
-      - name: Vet
-        run: go vet ./...
       - name: Python utility checks
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Isolated CLI smoke
