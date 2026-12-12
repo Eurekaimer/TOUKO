@@ -273,8 +273,12 @@
               <svg class="icon"><use href="#i-branch" /></svg><span>提交并发布</span>
             </button>
           </div>
-        </header>
-        <div id="operation-progress" class="notice operation-progress" role="status" aria-live="polite" hidden></div>
+         </header>
+         <details id="archive-status" hidden>
+           <summary><span id="archive-label"></span></summary>
+           <div id="archive-jobs"></div>
+         </details>
+         <div id="operation-progress" class="notice operation-progress" role="status" aria-live="polite" hidden></div>
         <div class="main-content">
           <section class="gallery-intro" aria-labelledby="gallery-title">
             <h1 id="gallery-title" lang="en">Your little gallery</h1>
@@ -1039,6 +1043,21 @@
           </p>
           <div id="publication-warning" class="notice warning" hidden></div>
           <div id="pending-base" class="pending-base"></div>
+           <template id="publish-ring">
+             <svg class="publish-ring" viewBox="0 0 24 24" role="img" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+               <circle cx="12" cy="12" r="10" stroke="var(--line)" />
+               <circle class="ring-value" cx="12" cy="12" r="10" pathLength="100" stroke-dasharray="100" transform="rotate(-90 12 12)" />
+               <path class="ring-check" d="m7.5 12 3 3 6-6" />
+               <path class="ring-error" d="m9 9 6 6m0-6-6 6" />
+             </svg>
+           </template>
+           <div id="pending-progress-area" hidden>
+             <strong id="pending-phase" role="status"></strong>
+             <progress id="pending-progress" max="100" value="0" aria-label="发布进度"></progress>
+             <div id="pending-counts"></div>
+             <div id="pending-active"></div>
+             <span id="pending-elapsed"></span> · <span id="pending-eta"></span>
+           </div>
           <div id="pending-list" class="pending-list"></div>
           <div id="pending-member-results" class="member-results" hidden></div>
           <label

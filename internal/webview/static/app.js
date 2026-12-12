@@ -851,16 +851,16 @@ async function api(path, body, prefix = viewPrefix) {
     toast("操作已完成，但无法写入本机失败日志；请检查工作区目录权限。");
   return data;
 }
-async function readSyncStream(response, onProgress) {
+async function readProgressStream(response, onProgress) {
   const reader = response.body?.getReader();
-  if (!reader) throw new Error("当前浏览器无法读取同步进度，请刷新后重试。");
+  if (!reader) throw new Error("当前浏览器无法读取操作进度，请刷新后重试。");
   const decoder = new TextDecoder();
   let pending = "";
   let result = null;
   const consume = (line) => {
     if (!line.trim()) return;
     const event = JSON.parse(line);
-    if (event.type === "progress") onProgress(event.progress);
+    if (event.type === "progress") onProgress(event.progress, event);
     if (event.type === "result") result = event;
   };
   for (;;) {
@@ -872,7 +872,7 @@ async function readSyncStream(response, onProgress) {
     if (done) break;
   }
   if (pending.trim()) consume(pending);
-  if (!result) throw new Error("同步连接中断，请刷新确认仓库状态后再重试。");
+  if (!result) throw new Error("连接中断，请刷新确认仓库状态后再重试。");
   return result;
 }
 // apiMember talks to one owner workspace using that member's own mutation token.
@@ -896,7 +896,7 @@ async function apiMember(member, path, body, onProgress) {
   let logFailed = response.headers.get("X-Touko-Log-Error") === "1";
   try {
     if (onProgress && response.headers.get("Content-Type")?.includes("application/x-ndjson")) {
-      const result = await readSyncStream(response, onProgress);
+      const result = await readProgressStream(response, onProgress);
       data = result.data;
       status = result.status;
       logFailed = result.log_failed;
@@ -1219,7 +1219,7 @@ function renderWorkspace() {
   }
   renderFilters();
   renderGallery();
-  renderPending();
+  if ($("pending-progress-area").hidden) renderPending();
   renderLocalPaths();
   updateActions();
 }
@@ -1385,11 +1385,14 @@ function assetPrefix(entry) {
 function imageURL(entry, { thumb = false } = {}) {
   return apiURL(`assets/${entry.asset.id}/image${thumb ? "?variant=thumb" : ""}`, assetPrefix(entry));
 }
-// canCopyReference reports whether this picture can have a public delivery URL at
-// all: private or local repositories deliberately produce none.
 function canCopyReference(entry) {
-  const location = memberForAsset(entry)?.location;
-  return !!location && location.backend === "github" && !location.private;
+  const member = memberForAsset(entry);
+  return member?.location?.backend === "github" &&
+    (!member.location.private || cloudflareReady(member, entry));
+}
+function preferPublishedLink(member, entry) {
+  if (entry.state === "added" && cloudflareReady(member, entry))
+    $("url-provider").value = "cloudflare";
 }
 // A small label follows the pointer while a copy request runs and then reports
 // the outcome in place, so the user never has to look away from the picture.
@@ -1422,7 +1425,9 @@ async function copyCardMarkdown(key, event) {
   // Card copies share the detail provider control. Resolve the owning member
   // first so a provider left selected on another member can never be used for
   // a repository that does not offer it.
-  configureProviders(memberForAsset(entry));
+  const member = memberForAsset(entry);
+  configureProviders(member);
+  preferPublishedLink(member, entry);
   showCursorHint(event, "正在复制 Markdown…", "pending");
   try {
     const delivered = await copyReference(true, key);
@@ -1533,7 +1538,9 @@ function card(entry) {
     stateSlip = element(
       "span",
       `state-chip ${entry.state}`,
-      entry.state === "added" ? "待发布" : "有修改",
+      entry.state === "added"
+        ? cloudflareReady(memberForAsset(entry), entry) ? "R2 已就绪" : "待发布"
+        : "有修改",
     );
   }
   const footer = element("div", "card-footer");
@@ -1829,6 +1836,7 @@ function openPreview(key) {
   $("delivery-controls").hidden = !showDelivery;
   $("delivery-unavailable").hidden = showDelivery;
   clearError("edit-error");
+  preferPublishedLink(member, entry);
   updateDeliveryControls();
   showDialog("preview-dialog");
   void loadDeliveryURL();
@@ -1840,6 +1848,175 @@ function pendingGroups() {
     groups.get(entry.workspace).push(entry.change);
   }
   return groups;
+}
+const publishPhases = {
+  preparing: "正在准备发布",
+  cloudflare: "优先上传到 Cloudflare R2",
+  github_blobs: "正在上传到 GitHub",
+  github_meta: "正在提交并归档",
+  github_finalize: "正在提交并归档",
+  done: "发布完成",
+};
+function etaText(seconds) {
+  return seconds == null ? "正在估算剩余时间…" : `预计剩余 ${seconds} 秒`;
+}
+function publishPercent(p) {
+  const fraction = p.bytes_total ? p.bytes_done / p.bytes_total : p.total ? p.completed / p.total : 0;
+  return Math.round(fraction * 100);
+}
+function updateRing(ring, status, percent) {
+  ring.dataset.status = status;
+  const labels = { queued: "等待上传", uploading: `上传中 ${percent}%`, done: "完成", failed: "失败" };
+  ring.setAttribute("aria-label", labels[status]);
+  ring.querySelector(".ring-value").setAttribute("stroke-dashoffset",
+    status === "failed" || status === "done" ? 0 : 100 - percent);
+}
+function publishRing(status = "queued", percent = 0) {
+  const ring = $("publish-ring").content.firstElementChild.cloneNode(true);
+  updateRing(ring, status, percent);
+  return ring;
+}
+
+const pendingRings = new Map();
+const pendingItems = new Map();
+function updatePendingItem(key, p) {
+  const ring = pendingRings.get(key);
+  if (!ring) return;
+  pendingItems.set(key, p);
+  updateRing(ring, p.item_status, p.item_percent);
+  if (p.item_status !== "done" || !p.url || ring.parentNode.querySelector(".pending-copy")) return;
+  const copy = button("复制链接", "text-button pending-copy", async () => {
+    try {
+      await writeClipboard(p.url);
+      copy.textContent = "已复制";
+    } catch (error) {
+      showError("pending-error", error);
+    }
+  });
+  ring.before(copy);
+}
+function commitProgress(member, index, count) {
+  let last = {};
+  const active = new Map();
+  const update = (p, event = {}) => {
+    if (p.total) last = p;
+    if (count === 1 && event.elapsed_ms != null)
+      $("pending-elapsed").textContent = `已用 ${Math.floor(event.elapsed_ms / 1000)} 秒`;
+    if (p.asset_id && p.item_status) {
+      updatePendingItem(keyOfID(member.id, p.asset_id), p);
+      if (p.item_status === "uploading") active.set(p.asset_id, p.asset_name || p.object_path);
+      else active.delete(p.asset_id);
+    }
+    const percent = Math.round((100 * index + (p.phase === "done" ? 100 : publishPercent(last))) / count);
+    const prefix = count > 1 ? `${memberName(member.id)} (${index + 1}/${count}) · ` : "";
+    $("pending-phase").textContent = prefix + (publishPhases[p.phase] || p.message);
+    $("pending-progress").value = percent;
+    $("pending-counts").textContent = `${percent}% · 已上传 ${last.completed || 0} / ${last.total || 0} 张`;
+    $("pending-active").textContent = active.values().next().value || "";
+    $("pending-eta").textContent = etaText(event.eta_seconds);
+  };
+  update({ phase: "preparing" });
+  return update;
+}
+
+const archiveJobs = new Map();
+let archiveTimer;
+let archiveVersion = 0;
+function renderArchivePanel() {
+  const panel = $("archive-jobs");
+  if (!$("archive-status").open) return;
+  const sections = new Map(Array.from(panel.children, (node) => [node.dataset.workspace, node]));
+  for (const job of archiveJobs.values()) {
+    const id = job.workspace_id;
+    let section = sections.get(id);
+    sections.delete(id);
+    if (!section || section.dataset.state !== job.state || section.dataset.started !== job.started_at) {
+      section?.remove();
+      section = element("section");
+      section.dataset.workspace = id;
+      section.dataset.state = job.state;
+      section.dataset.started = job.started_at;
+      section.append(element("strong", "", `${memberName(id)} · ${job.commit_message}`), element("div"));
+      if (job.state === "failed") {
+        const retry = button("重试归档", "text-button", async () => {
+          retry.disabled = true;
+          try {
+            trackArchive(await apiMember(memberByID(id), "publish/retry", {}));
+          } catch (error) {
+            retry.disabled = false;
+            toast(error.message);
+          }
+        });
+        section.append(element("p", "notice error", job.error), retry);
+      }
+      section.append(element("div", "archive-items"));
+      panel.append(section);
+    }
+    section.children[1].textContent = `${publishPhases[job.phase] || job.message} · ${job.completed}/${job.total}`;
+    const list = section.lastElementChild;
+    for (const [i, item] of (job.items || []).entries()) {
+      let row = list.children[i];
+      if (!row) {
+        row = element("div", "archive-item");
+        row.append(element("span"), publishRing());
+        list.append(row);
+      }
+      row.firstElementChild.textContent = item.name || item.asset_id;
+      updateRing(row.lastElementChild, item.status, item.percent);
+    }
+  }
+  for (const section of sections.values()) section.remove();
+}
+function trackArchive(...jobs) {
+  ++archiveVersion;
+  clearTimeout(archiveTimer);
+  let completed = false;
+  for (const job of jobs) {
+    const id = job.workspace_id;
+    if (job.state === "succeeded" && archiveJobs.get(id)?.state === "running") completed = true;
+    if (job.state === "running" || job.state === "failed") archiveJobs.set(id, job);
+    else archiveJobs.delete(id);
+  }
+  const status = $("archive-status");
+  const all = [...archiveJobs.values()];
+  const failed = all.find((job) => job.state === "failed");
+  const running = all.filter((job) => job.state === "running");
+  status.hidden = !all.length;
+  if (status.hidden) {
+    status.open = false;
+    $("archive-jobs").replaceChildren();
+  } else {
+    const summary = status.querySelector("summary");
+    if (!summary.querySelector("svg")) summary.prepend(publishRing());
+    status.classList.toggle("failed", !!failed);
+    const total = running.reduce((n, job) => n + job.total, 0);
+    const done = running.reduce((n, job) => n + job.completed, 0);
+    const eta = running.length && running.every((job) => job.eta_seconds != null)
+      ? Math.max(...running.map((job) => job.eta_seconds)) : null;
+    const detail = total ? `${done}/${total} · ${etaText(eta)}` : publishPhases[running[0]?.phase] || "正在准备归档";
+    $("archive-label").textContent = failed ? "后台 GitHub 归档失败" : `后台归档 GitHub · ${detail}`;
+    summary.title = failed?.error || "";
+    updateRing(summary.firstElementChild, failed ? "failed" : "uploading",
+      total ? Math.round(100 * done / total) : 0);
+    renderArchivePanel();
+  }
+  if (running.length) archiveTimer = setTimeout(pollArchive, 750);
+  if (completed) {
+    toast("后台 GitHub 归档已完成");
+    void refreshState().catch((error) => showError("page-error", error));
+  }
+}
+async function pollArchive() {
+  const version = archiveVersion;
+  try {
+    const result = await api("publish/status");
+    if (version === archiveVersion) trackArchive(...(result.members || [result]));
+  } catch (error) {
+    if (version !== archiveVersion) return;
+    if ([...archiveJobs.values()].some((job) => job.state === "running"))
+      archiveTimer = setTimeout(pollArchive, 750);
+    else showError("page-error", error);
+  }
 }
 function renderPending() {
   const pending = view.changes.length;
@@ -1855,6 +2032,7 @@ function renderPending() {
       .map((member) => `${memberName(member.id)}：发布结果未确认（${member.publication.candidate_head}），请先同步。`)
       .join("\n");
   $("pending-list").replaceChildren();
+  pendingRings.clear();
   for (const { workspace, change } of view.changes) {
     const row = element("div", "pending-row");
     const detail = element("div");
@@ -1878,6 +2056,11 @@ function renderPending() {
       edit.setAttribute("aria-label", `编辑 ${change.asset?.title || change.asset?.original_name || change.asset_id} 的图片信息`);
       row.append(edit);
     }
+    row.dataset.assetKey = key;
+    const ring = publishRing();
+    pendingRings.set(key, ring);
+    row.append(ring);
+    if (pendingItems.has(key)) updatePendingItem(key, pendingItems.get(key));
     $("pending-list").append(row);
   }
   if (!view.changes.length)
@@ -1888,6 +2071,7 @@ function renderPending() {
         publications.length ? "发布日志还没恢复，请先同步。" : "没有待发布的修改。",
       ),
     );
+  for (const key of pendingItems.keys()) if (!pendingRings.has(key)) pendingItems.delete(key);
   renderOperationResults();
 }
 function renderOperationResults() {
@@ -3257,8 +3441,8 @@ function cloudflareEntryStatus(member, entry) {
       reason: status.error_code || "configuration_invalid",
       configured: false,
     };
-  if (entry.state === "added") return { state: "pending", reason: "not_published" };
-  return status.assets?.[entry.asset.id] || { state: "pending", reason: "not_synced" };
+  return status.assets?.[entry.asset.id] ||
+    { state: "pending", reason: entry.state === "added" ? "not_published" : "not_synced" };
 }
 function cloudflareReady(member, entry) {
   const status = cloudflareEntryStatus(member, entry);
@@ -3539,7 +3723,10 @@ async function memberOperation(action, members, options = {}) {
       if (member.error && !member.location) throw new Error(member.error);
       if (options.skipUninitialized && !member.initialized)
         throw new Error("尚未初始化");
-      const value = await options.run(member, options.onUpdate);
+      const progress = action === "commit"
+        ? commitProgress(member, results.length, members.length)
+        : options.onUpdate;
+      const value = await options.run(member, progress);
       results.push({ workspace: member.id, ok: true, message: options.describe?.(value) || "完成", value });
     } catch (error) {
       failed.push(member.id);
@@ -3548,6 +3735,40 @@ async function memberOperation(action, members, options = {}) {
   }
   operationRetry = { results, failed, action: options.action || action };
   return { results, failed };
+}
+async function publishMembers(members, message) {
+  if (busy || !message) return;
+  if (!$("pending-dialog").open) openPending();
+  pendingItems.clear();
+  for (const ring of pendingRings.values()) {
+    ring.parentNode.querySelector(".pending-copy")?.remove();
+    updateRing(ring, "queued", 0);
+  }
+  const value = await runMemberOperation("commit", {
+    members,
+    run: async (member, onProgress) => {
+      const result = await apiMember(member, "commit", { message, prefer_cloudflare: true }, onProgress);
+      if (result.mode === "cloudflare_fast") {
+        trackArchive(result.background_job);
+        toast("Cloudflare R2 已就绪，链接立即可用；GitHub 正在后台归档");
+      }
+      return result;
+    },
+    describe: (result) => {
+      if (result.mode === "cloudflare_fast") return "Cloudflare R2 已就绪";
+      const head = `HEAD ${String(result.head || "").slice(0, 8)}`;
+      const note = cloudflareResultNote(result.cloudflare);
+      return `${result.change_count || 0} 项修改 · ${head}${note ? ` · ${note}` : ""}`;
+    },
+  });
+  if (!value || value.failed.length) return;
+  const direct = value.results.filter((row) => row.value.mode !== "cloudflare_fast");
+  if (direct.some((row) => cloudflareResultNote(row.value.cloudflare))) {
+    toast("GitHub 已发布；Cloudflare 镜像未完成，请用「同步 Cloudflare」重试（不会重复提交）。");
+  } else if (direct.length === value.results.length) {
+    const changes = direct.reduce((total, row) => total + (row.value.change_count || 0), 0);
+    toast(`${changes} 项修改已提交到 ${direct.length} 个仓库`);
+  }
 }
 async function runMemberOperation(action, options = {}) {
   const members = options.members || view.members.filter((member) => member.location);
@@ -3558,11 +3779,12 @@ async function runMemberOperation(action, options = {}) {
   clearError("page-error");
   clearError("pending-error");
   setBusy(true);
-  const progress = $("operation-progress");
+  const publishing = action === "commit";
+  const progress = publishing ? $("pending-progress-area") : $("operation-progress");
   const progressParent = progress.parentNode;
   const progressNext = progress.nextSibling;
   const activeDialog = document.querySelector("dialog[open]");
-  if (activeDialog) activeDialog.append(progress);
+  if (activeDialog && !publishing) activeDialog.append(progress);
   const started = Date.now();
   let current = members[0];
   let completed = 0;
@@ -3608,11 +3830,13 @@ async function runMemberOperation(action, options = {}) {
     renderProgress();
   };
   const renderProgress = () => {
-    const pendingCount = action === "commit" ? ` · ${view.changes.length} 项待发布修改` : "";
-    const heading = `${memberName(current.id)} · 已处理 ${completed}/${members.length} 个仓库${pendingCount} · 已用 ${elapsed()} 秒`;
+    if (publishing) {
+      $("pending-elapsed").textContent = `已用 ${elapsed()} 秒`;
+      return;
+    }
+    const heading = `${memberName(current.id)} · 已处理 ${completed}/${members.length} 个仓库 · 已用 ${elapsed()} 秒`;
     if (action !== "sync") {
-      const detail = action === "commit" ? "正在等待仓库确认及已启用的 R2 镜像。" : "正在等待仓库操作完成。";
-      progress.textContent = `${heading}。${detail}`;
+      progress.textContent = `${heading}。正在等待仓库操作完成。`;
       return;
     }
     const phase = currentProgress?.phase || "preparing";
@@ -3648,13 +3872,18 @@ async function runMemberOperation(action, options = {}) {
   } finally {
     clearInterval(timer);
     if (action !== "sync") progress.hidden = true;
-    progressParent.insertBefore(progress, progressNext);
+    if (!publishing) progressParent.insertBefore(progress, progressNext);
+    if (publishing && value && !value.failed.length) {
+      $("commit-message").value = "";
+      $("pending-dialog").close();
+      setBusy(false);
+    }
     try {
       await refreshState();
     } catch (error) {
       showError("page-error", `操作已执行，但刷新失败。请刷新确认状态。\n${error.message}`);
     }
-    setBusy(false);
+    if (!publishing || !value || value.failed.length) setBusy(false);
   }
   if (!value) return null;
   if (action === "sync") {
@@ -3676,6 +3905,7 @@ async function runMemberOperation(action, options = {}) {
   return value;
 }
 function bindEvents() {
+  $("archive-status").addEventListener("toggle", renderArchivePanel);
   document
     .querySelectorAll("[data-close]")
     .forEach((node) =>
@@ -4078,31 +4308,14 @@ function bindEvents() {
     const message = $("commit-message").value.trim();
     if (!message) return;
     const pending = view.members.filter((member) =>
-      view.changes.some((entry) => entry.workspace === member.id) || member.publication,
+      !archiveJobs.has(member.id) &&
+      (view.changes.some((entry) => entry.workspace === member.id) || member.publication),
     );
-    const value = await runMemberOperation("commit", {
-      members: pending,
-      run: (member) => apiMember(member, "commit", { message }),
-      success: "",
-      describe: (result) => {
-        const head = `HEAD ${String(result.head || "").slice(0, 8)}`;
-        const note = cloudflareResultNote(result.cloudflare);
-        return `${result.change_count || 0} 项修改 · ${head}${note ? ` · ${note}` : ""}`;
-      },
-    });
-    if (!value) return;
-    if (!value.failed.length) {
-      $("commit-message").value = "";
-      $("pending-dialog").close();
-      // A mirror failure never turns publication into a failed member and is
-      // never retried by re-committing; point at the separate sync action.
-      if (value.results.some((row) => row.ok && cloudflareResultNote(row.value?.cloudflare))) {
-        toast("GitHub 已发布；Cloudflare 镜像未完成，请用「同步 Cloudflare」重试（不会重复提交）。");
-      } else {
-        const changes = value.results.reduce((total, row) => total + (row.value?.change_count || 0), 0);
-        toast(`${changes} 项修改已提交到 ${value.results.length} 个仓库`);
-      }
+    if (!pending.length) {
+      showError("pending-error", "请等待后台归档完成；归档失败时可在主界面重试。");
+      return;
     }
+    await publishMembers(pending, message);
   });
   $("retry-pending").addEventListener("click", () => $("retry-operation").click());
   $("retry-operation").addEventListener("click", async () => {
@@ -4120,27 +4333,17 @@ function bindEvents() {
       return;
     }
     const members = operationRetry.failed.map(memberByID).filter(Boolean);
-    const message = $("commit-message").value.trim();
+    if (action === "commit") return publishMembers(members, $("commit-message").value.trim());
     const value = await runMemberOperation(action, {
       members,
       run: (member, onProgress) =>
-        action === "commit"
-          ? apiMember(member, "commit", { message })
-          : action === "cloudflare/sync"
-            ? apiMember(member, "cloudflare/sync", { dry_run: false })
-            : action === "sync"
-              ? apiMember(member, action, {}, onProgress)
-              : apiMember(member, action, {}),
+        action === "cloudflare/sync"
+          ? apiMember(member, "cloudflare/sync", { dry_run: false })
+          : action === "sync"
+            ? apiMember(member, action, {}, onProgress)
+            : apiMember(member, action, {}),
     });
-    if (value && !value.failed.length) {
-      operationRetry = null;
-      if (action === "commit") {
-        $("commit-message").value = "";
-        if ($("pending-dialog").open) $("pending-dialog").close();
-        if (value.results.some((row) => row.ok && cloudflareResultNote(row.value?.cloudflare)))
-          toast("GitHub 已发布；Cloudflare 镜像未完成，请用「同步 Cloudflare」重试。");
-      }
-    }
+    if (value && !value.failed.length) operationRetry = null;
     renderOperationResults();
   });
   $("dismiss-operation")?.addEventListener("click", () => {
@@ -4331,6 +4534,7 @@ bindEvents();
 document.querySelector(".brand").href = `${viewPrefix}/`;
 try {
   await refreshState();
+  void pollArchive();
 } catch (error) {
   showError("page-error", error);
   $("gallery").replaceChildren(
