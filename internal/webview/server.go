@@ -38,6 +38,13 @@ type Server struct {
 	// Queue this server's state operations; the filesystem lock still rejects
 	// competing CLI processes. Original-image streaming runs outside this gate.
 	workMu       sync.Mutex
+	apiOnce      sync.Once
+	apiMux       http.ServeMux
+	openerMu     sync.RWMutex
+	opener       func(context.Context, string) error
+	thumbnails   thumbnailFlights
+	thumbCache   imageCache
+	openCache    imageCache
 	logMu        sync.Mutex
 	cacheMu      sync.Mutex
 	cachedTree   repository.TreeID
@@ -108,9 +115,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-	// State and images must never be reused; static assets override this with
-	// "no-cache" plus a content tag so unchanged fonts revalidate instead of
-	// being downloaded again.
+	// Only validated images and embedded assets opt into caching.
 	h.Set("Cache-Control", "no-store")
 	origin := r.Header.Get("Origin")
 	site := r.Header.Get("Sec-Fetch-Site")
@@ -131,7 +136,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// workspaces. The library handler performs its own exact Origin plus
 		// that library's CSRF comparison before any write reaches business code.
 		if strings.HasPrefix(r.URL.Path, "/l/") {
-			s.spaces.serveLibrary(w, r)
+			if !s.spaces.serveLibraryImage(w, r) {
+				s.spaces.serveLibrary(w, r)
+			}
 			return
 		}
 		if r.URL.Path == "/" && (r.Method == "GET" || r.Method == "HEAD") {
@@ -159,12 +166,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
-		// The working-copy location endpoint is workspace-scoped but has its own
-		// handler, so it stays out of the gallery operation switch.
-		if r.URL.Path == "/api/clone" {
-			s.cloneAPI(w, r)
-			return
-		}
 		s.api(w, r)
 		return
 	}

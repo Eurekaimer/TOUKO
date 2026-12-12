@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -21,330 +22,286 @@ import (
 )
 
 func (s *Server) api(w http.ResponseWriter, r *http.Request) {
-	path := r.URL.Path
-	if path == "/api/appearance" {
-		s.appearanceAPI(w, r)
+	// Don't let ServeMux redirect malformed paths to a different endpoint.
+	if path.Clean(r.URL.Path) != r.URL.Path {
+		s.fail(w, 404, "usage", "unknown API endpoint")
 		return
 	}
-	if path == "/api/hash-cache" {
-		s.hashCacheAPI(w, r)
-		return
-	}
-	// Login commands never take workMu: starting returns immediately and
-	// cancelling joins a background process without blocking gallery state.
-	if isLoginEndpoint(path) {
-		s.loginAPI(w, r)
-		return
-	}
-	if path == "/api/sync" && r.Method == http.MethodPost && r.Header.Get("Accept") == "application/x-ndjson" {
-		s.streamSync(w, r)
-		return
-	}
-	method := "POST"
-	switch path {
-	case "/api/state", "/api/auth", "/api/repos", "/api/branches", "/api/workspaces", "/api/libraries", "/api/cloudflare/config":
-		method = "GET"
-	}
-	var selector, action string
-	if strings.HasPrefix(path, "/api/assets/") {
-		parts := strings.Split(strings.TrimPrefix(path, "/api/assets/"), "/")
-		if len(parts) != 2 {
-			s.fail(w, 404, "usage", "unknown API endpoint")
-			return
+	s.apiOnce.Do(s.registerAPI)
+	s.apiMux.ServeHTTP(w, r)
+}
+
+type apiAction func(http.ResponseWriter, *http.Request) (any, error)
+
+func (s *Server) registerAPI() {
+	// Register methodless fallbacks too: the default mux errors are plain text
+	// and GET normally includes HEAD, which this API has never supported.
+	route := func(pattern string, get, post http.HandlerFunc) {
+		allow := "POST"
+		if get != nil {
+			allow = "GET"
+			if post != nil {
+				allow = "GET, POST"
+			}
 		}
-		selector, action = parts[0], parts[1]
-		if _, err := domain.ParseAssetID(selector); err != nil {
-			s.respondError(w, usage("asset selector must be a full lowercase UUID"))
-			return
+		register := func(pattern string, handler http.HandlerFunc) {
+			s.apiMux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+				if id := r.PathValue("id"); id != "" {
+					if _, err := domain.ParseAssetID(id); err != nil {
+						s.respondError(w, usage("asset selector must be a full lowercase UUID"))
+						return
+					}
+				}
+				handler(w, r)
+			})
 		}
-		switch action {
-		case "image", "url":
-			method = "GET"
-		case "edit":
-		default:
-			s.fail(w, 404, "usage", "unknown API endpoint")
-			return
+		reject := func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Allow", allow)
+			s.fail(w, 405, "usage", "method not allowed")
 		}
-	} else {
-		switch path {
-		case "/api/state", "/api/auth", "/api/repos", "/api/branches", "/api/workspaces", "/api/libraries", "/api/repo", "/api/init", "/api/sync", "/api/reindex", "/api/import", "/api/commit", "/api/reset", "/api/remove", "/api/upload", "/api/webp/estimate", "/api/verify", "/api/cloudflare/sync", "/api/cloudflare/config", "/api/cloudflare/credentials":
-		default:
-			s.fail(w, 404, "usage", "unknown API endpoint")
-			return
+		register(pattern, reject)
+		if get != nil {
+			register("GET "+pattern, get)
+			register("HEAD "+pattern, reject)
+		}
+		if post != nil {
+			register("POST "+pattern, post)
 		}
 	}
-	if (path == "/api/libraries" || path == "/api/cloudflare/config") && r.Method == "POST" {
-		method = "POST"
+	s.apiMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		s.fail(w, 404, "usage", "unknown API endpoint")
+	})
+	read := func(fn func(context.Context) (any, error)) http.HandlerFunc {
+		return s.result(func(_ http.ResponseWriter, r *http.Request) (any, error) {
+			return fn(r.Context())
+		})
 	}
-	if r.Method != method {
-		w.Header().Set("Allow", method)
-		s.fail(w, 405, "usage", "method not allowed")
-		return
+	write := func(action apiAction) http.HandlerFunc {
+		return s.result(func(w http.ResponseWriter, r *http.Request) (any, error) {
+			s.workMu.Lock()
+			defer s.workMu.Unlock()
+			if err := r.Context().Err(); err != nil {
+				return nil, err
+			}
+			return action(w, r)
+		})
 	}
-	if action == "image" {
-		s.preview(w, r, selector)
-		return
-	}
-	if path == "/api/state" {
-		result, err := s.state(r.Context())
-		if err != nil {
-			s.respondError(w, err)
-		} else {
-			s.json(w, result)
+	empty := func(fn func(context.Context) (any, error)) apiAction {
+		return func(w http.ResponseWriter, r *http.Request) (any, error) {
+			if err := decodeJSON(w, r, &struct{}{}); err != nil {
+				return nil, err
+			}
+			return fn(r.Context())
 		}
-		return
 	}
-	// Estimation decodes and encodes one selected image; it must not hold the
-	// gallery operation lock, and it changes no state.
-	if path == "/api/webp/estimate" {
-		result, err := s.estimateWebP(w, r)
-		if err != nil {
-			s.respondError(w, err)
-		} else {
-			s.json(w, result)
-		}
-		return
-	}
-	s.workMu.Lock()
-	defer s.workMu.Unlock()
-	var result any
-	var err error
-	switch {
-	case r.Context().Err() != nil:
-		err = r.Context().Err()
-	case action == "url":
-		result, err = s.assetURL(r, selector)
-	case action == "edit":
-		var input struct {
-			Title       *string   `json:"title"`
-			Tags        *[]string `json:"tags"`
-			Collections *[]string `json:"collections"`
-		}
-		if err = decodeJSON(w, r, &input); err == nil {
-			err = s.service.Edit(r.Context(), selector, app.EditOptions{Title: input.Title, Tags: input.Tags, Collections: input.Collections})
-		}
-	case path == "/api/auth":
-		result, err = s.authentication(r.Context())
-	case path == "/api/repos":
-		result, err = s.repositories(r.Context())
-	case path == "/api/branches":
+
+	route("/api/state", read(s.state), nil)
+	route("/api/auth", read(s.authentication), nil)
+	route("/api/repos", read(s.repositories), nil)
+	route("/api/branches", s.result(func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		names := r.URL.Query()["repository"]
 		if len(names) != 1 {
-			err = usage("exactly one repository=OWNER/REPO is required")
-		} else {
-			result, err = s.branches(r.Context(), names[0])
+			return nil, usage("exactly one repository=OWNER/REPO is required")
 		}
-	case path == "/api/workspaces":
-		result, err = s.spaces.list(r.Context(), s.workspaceID)
-	case path == "/api/libraries":
-		result, err = s.spaces.handleLibraries(w, r, s.workspaceID)
-	case path == "/api/repo":
-		result, err = s.selectRepository(w, r)
-	case path == "/api/upload":
-		result, err = s.upload(w, r)
-	case path == "/api/import":
-		var input struct {
-			Directory   string   `json:"directory"`
-			Namespace   string   `json:"namespace"`
-			Tags        []string `json:"tags"`
-			Collections []string `json:"collections"`
-		}
-		if err = decodeJSON(w, r, &input); err == nil {
-			var namespace domain.Namespace
-			namespace, err = domain.ParseNamespace(input.Namespace)
-			if err == nil {
-				var git repository.Git
-				git, err = s.reader(r.Context())
-				if err == nil {
-					result, err = s.service.ImportLegacy(r.Context(), git, app.ImportOptions{Directory: input.Directory, Namespace: namespace, Tags: input.Tags, Collections: input.Collections})
-				}
-			}
-		}
-	case path == "/api/sync":
-		if err = decodeJSON(w, r, &struct{}{}); err == nil {
-			result, err = s.syncRepository(r.Context())
-		}
-	case path == "/api/reindex":
-		if err = decodeJSON(w, r, &struct{}{}); err == nil {
-			var git repository.Git
-			git, err = s.reader(r.Context())
-			if err == nil {
-				result, err = s.service.Reindex(r.Context(), git)
-			}
-		}
-	case path == "/api/remove":
-		var input struct {
-			Selectors []string `json:"selectors"`
-		}
-		if err = decodeJSON(w, r, &input); err == nil {
-			if len(input.Selectors) == 0 {
-				err = usage("select at least one asset")
-			} else {
-				for _, id := range input.Selectors {
-					if _, e := domain.ParseAssetID(id); e != nil {
-						err = usage("asset selectors must be full lowercase UUIDs")
-						break
-					}
-				}
-				if err == nil {
-					err = s.service.Remove(r.Context(), input.Selectors)
-				}
-			}
-		}
-	case path == "/api/commit":
-		var input struct {
-			Message string `json:"message"`
-		}
-		if err = decodeJSON(w, r, &input); err == nil {
-			if strings.TrimSpace(input.Message) == "" {
-				err = usage("commit message must not be empty")
-			} else {
-				var git repository.Git
-				git, err = s.commitReader(r.Context())
-				if err == nil {
-					result, err = s.service.Commit(r.Context(), git, input.Message)
-				}
-			}
-		}
-	case path == "/api/reset":
-		var input struct {
-			Confirm bool `json:"confirm"`
-		}
-		if err = decodeJSON(w, r, &input); err == nil {
-			if !input.Confirm {
-				err = usage("reset requires confirm: true")
-			} else {
-				// Reset needs a backend only for publication recovery. Merely opening a
-				// local repository would incorrectly make ordinary offline reset fail.
-				err = s.service.Reset(r.Context(), &lazyGit{server: s})
-				if err == nil {
-					// Reset already succeeded. A mirror warning is informational and must
-					// never turn it into a failed response.
-					if st, views, readErr := s.service.ReadView(r.Context()); readErr == nil {
-						if status := s.service.CloudflareStatus(r.Context(), st, views); status != nil {
-							result = struct {
-								OK         bool                  `json:"ok"`
-								Cloudflare *app.CloudflareStatus `json:"cloudflare,omitempty"`
-							}{true, status}
-						}
-					}
-				}
-			}
-		}
-	case path == "/api/cloudflare/sync":
-		result, err = s.cloudflareSync(w, r)
-	case path == "/api/cloudflare/config":
-		result, err = s.cloudflareConfig(w, r)
-	case path == "/api/cloudflare/credentials":
-		result, err = s.cloudflareCredentials(w, r)
-	default:
-		if err = decodeJSON(w, r, &struct{}{}); err == nil {
-			var git repository.Git
-			if path == "/api/verify" {
-				git, err = s.reader(r.Context())
-			} else {
-				git, err = s.backend(r.Context())
-			}
-			if err == nil {
-				switch path {
-				case "/api/init":
-					result, err = s.service.Initialize(r.Context(), git)
-				case "/api/verify":
-					result, err = s.service.Verify(r.Context(), git)
-				}
-			}
-		}
+		return s.branches(r.Context(), names[0])
+	}), nil)
+	route("/api/workspaces", read(func(ctx context.Context) (any, error) {
+		return s.spaces.list(ctx, s.workspaceID)
+	}), nil)
+	libraries := func(w http.ResponseWriter, r *http.Request) (any, error) {
+		return s.spaces.handleLibraries(w, r, s.workspaceID)
 	}
-	if err != nil {
-		if loggedOperation(path) {
-			status, code, message := errorDetail(err)
-			if logErr := s.recordOperationFailure(path, status, code, message); logErr != nil {
+	route("/api/libraries", s.result(libraries), write(libraries))
+	route("/api/clone", s.cloneAPI, s.cloneAPI)
+	route("/api/appearance", s.appearanceAPI, s.appearanceAPI)
+	route("/api/hash-cache", s.hashCacheAPI, s.hashCacheAPI)
+	route("/api/webp/estimate", nil, s.result(s.estimateWebP))
+	route("/api/auth/login", read(func(context.Context) (any, error) {
+		return s.loginStateResponse(), nil
+	}), s.result(empty(func(context.Context) (any, error) { return s.startLogin(), nil })))
+	route("/api/auth/login/cancel", nil, s.result(empty(func(context.Context) (any, error) {
+		return s.cancelLogin(), nil
+	})))
+	route("/api/auth/login/open", nil, s.result(empty(func(ctx context.Context) (any, error) {
+		return s.openLoginDevice(ctx)
+	})))
+	route("/api/auth/install", nil, s.result(empty(func(ctx context.Context) (any, error) {
+		opened, message := s.openGHInstall(ctx)
+		return map[string]any{"opened": opened, "url": ghInstallURL, "message": message}, nil
+	})))
+
+	route("/api/assets/{id}/image", func(w http.ResponseWriter, r *http.Request) {
+		s.preview(w, r, r.PathValue("id"))
+	}, nil)
+	route("/api/assets/{id}/url", s.result(func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		return s.assetURL(r, r.PathValue("id"))
+	}), nil)
+	route("/api/assets/{id}/edit", nil, write(s.editAsset))
+	route("/api/assets/{id}/open", nil, s.result(s.openAsset))
+	route("/api/repo", nil, write(s.selectRepository))
+	route("/api/upload", nil, write(s.upload))
+	route("/api/import", nil, write(s.importAssets))
+	route("/api/commit", nil, write(s.commitAssets))
+	route("/api/remove", nil, write(s.removeAssets))
+	route("/api/reset", nil, write(s.resetAssets))
+	route("/api/cloudflare/config", s.result(s.cloudflareConfig), write(s.cloudflareConfig))
+	route("/api/cloudflare/sync", nil, write(s.cloudflareSync))
+	route("/api/cloudflare/credentials", nil, write(s.cloudflareCredentials))
+	syncJSON := write(empty(func(ctx context.Context) (any, error) {
+		return s.syncRepository(ctx)
+	}))
+	route("/api/sync", nil, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept") == "application/x-ndjson" {
+			s.streamSync(w, r)
+			return
+		}
+		syncJSON(w, r)
+	})
+	route("/api/init", nil, write(empty(func(ctx context.Context) (any, error) {
+		git, err := s.backend(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Initialize(ctx, git)
+	})))
+	route("/api/reindex", nil, write(empty(func(ctx context.Context) (any, error) {
+		git, err := s.reader(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Reindex(ctx, git)
+	})))
+	route("/api/verify", nil, write(empty(func(ctx context.Context) (any, error) {
+		git, err := s.reader(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Verify(ctx, git)
+	})))
+}
+
+func (s *Server) result(action apiAction) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		result, err := action(w, r)
+		path := r.URL.Path
+		if err != nil {
+			if loggedOperation(path) {
+				status, code, message := errorDetail(err)
+				if logErr := s.recordOperationFailure(path, status, code, message); logErr != nil {
+					w.Header().Set("X-Touko-Log-Error", "1")
+				}
+			}
+			s.respondError(w, err)
+			return
+		}
+		var mirror *app.CloudflareResult
+		switch value := result.(type) {
+		case app.CommitResult:
+			mirror = value.Cloudflare
+		case app.SyncResult:
+			mirror = value.Cloudflare
+		}
+		if mirror != nil && (mirror.Status == "failed" || mirror.Status == "pending") {
+			if logErr := s.recordOperationFailure(path, 200, "cloudflare_incomplete", mirror.ErrorCode); logErr != nil {
 				w.Header().Set("X-Touko-Log-Error", "1")
 			}
 		}
-		s.respondError(w, err)
-		return
-	}
-	var mirror *app.CloudflareResult
-	switch value := result.(type) {
-	case app.CommitResult:
-		mirror = value.Cloudflare
-	case app.SyncResult:
-		mirror = value.Cloudflare
-	}
-	if mirror != nil && (mirror.Status == "failed" || mirror.Status == "pending") {
-		if logErr := s.recordOperationFailure(path, 200, "cloudflare_incomplete", mirror.ErrorCode); logErr != nil {
-			w.Header().Set("X-Touko-Log-Error", "1")
+		if result == nil {
+			result = map[string]bool{"ok": true}
 		}
+		s.json(w, result)
 	}
-	if result == nil {
-		result = map[string]bool{"ok": true}
-	}
-	s.json(w, result)
 }
 
-func (s *Server) loginAPI(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		if err := r.Context().Err(); err != nil {
-			s.respondError(w, err)
-			return
+func (s *Server) editAsset(w http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		Title       *string   `json:"title"`
+		Tags        *[]string `json:"tags"`
+		Collections *[]string `json:"collections"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil {
+		return nil, err
+	}
+	return nil, s.service.Edit(r.Context(), r.PathValue("id"), app.EditOptions{Title: input.Title, Tags: input.Tags, Collections: input.Collections})
+}
+
+func (s *Server) importAssets(w http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		Directory   string   `json:"directory"`
+		Namespace   string   `json:"namespace"`
+		Tags        []string `json:"tags"`
+		Collections []string `json:"collections"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil {
+		return nil, err
+	}
+	namespace, err := domain.ParseNamespace(input.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	git, err := s.reader(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	return s.service.ImportLegacy(r.Context(), git, app.ImportOptions{Directory: input.Directory, Namespace: namespace, Tags: input.Tags, Collections: input.Collections})
+}
+
+func (s *Server) removeAssets(w http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		Selectors []string `json:"selectors"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil {
+		return nil, err
+	}
+	if len(input.Selectors) == 0 {
+		return nil, usage("select at least one asset")
+	}
+	for _, id := range input.Selectors {
+		if _, err := domain.ParseAssetID(id); err != nil {
+			return nil, usage("asset selectors must be full lowercase UUIDs")
 		}
 	}
-	switch r.URL.Path {
-	case "/api/auth/login":
-		switch r.Method {
-		case http.MethodGet:
-			s.json(w, s.loginStateResponse())
-		case http.MethodPost:
-			if err := decodeJSON(w, r, &struct{}{}); err != nil {
-				s.respondError(w, err)
-				return
-			}
-			s.json(w, s.startLogin())
-		default:
-			w.Header().Set("Allow", "GET, POST")
-			s.fail(w, http.StatusMethodNotAllowed, "usage", "method not allowed")
-		}
-	case "/api/auth/login/cancel":
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			s.fail(w, http.StatusMethodNotAllowed, "usage", "method not allowed")
-			return
-		}
-		if err := decodeJSON(w, r, &struct{}{}); err != nil {
-			s.respondError(w, err)
-			return
-		}
-		s.json(w, s.cancelLogin())
-	case "/api/auth/login/open":
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			s.fail(w, http.StatusMethodNotAllowed, "usage", "method not allowed")
-			return
-		}
-		if err := decodeJSON(w, r, &struct{}{}); err != nil {
-			s.respondError(w, err)
-			return
-		}
-		state, err := s.openLoginDevice(r.Context())
-		if err != nil {
-			s.respondError(w, err)
-			return
-		}
-		s.json(w, state)
-	case "/api/auth/install":
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			s.fail(w, http.StatusMethodNotAllowed, "usage", "method not allowed")
-			return
-		}
-		if err := decodeJSON(w, r, &struct{}{}); err != nil {
-			s.respondError(w, err)
-			return
-		}
-		opened, message := s.openGHInstall(r.Context())
-		s.json(w, map[string]any{"opened": opened, "url": ghInstallURL, "message": message})
+	return nil, s.service.Remove(r.Context(), input.Selectors)
+}
+
+func (s *Server) commitAssets(w http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		Message string `json:"message"`
 	}
+	if err := decodeJSON(w, r, &input); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(input.Message) == "" {
+		return nil, usage("commit message must not be empty")
+	}
+	git, err := s.commitReader(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	return s.service.Commit(r.Context(), git, input.Message)
+}
+
+func (s *Server) resetAssets(w http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		Confirm bool `json:"confirm"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil {
+		return nil, err
+	}
+	if !input.Confirm {
+		return nil, usage("reset requires confirm: true")
+	}
+	// Ordinary offline reset only needs a backend for publication recovery.
+	if err := s.service.Reset(r.Context(), &lazyGit{server: s}); err != nil {
+		return nil, err
+	}
+	// A mirror warning cannot turn a successful reset into a failure.
+	if st, views, err := s.service.ReadView(r.Context()); err == nil {
+		if status := s.service.CloudflareStatus(r.Context(), st, views); status != nil {
+			return map[string]any{"ok": true, "cloudflare": status}, nil
+		}
+	}
+	return nil, nil
 }
 
 func (s *Server) location(ctx context.Context) (*repository.Location, error) {

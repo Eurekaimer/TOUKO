@@ -27,9 +27,8 @@ var assets = sync.OnceValue(func() fs.FS {
 
 // assetTags hashes every embedded file once at first use. Embedded files carry no
 // modification time, so Last-Modified is impossible; a content tag is the only
-// validator available. That is what makes caching safe here: the browser may keep
-// the fonts, but each load revalidates, and a rebuilt binary changes the tag
-// immediately, so a stale preview cannot survive a reload.
+// validator available. Interface code revalidates on every load; fonts may
+// be reused privately for one day before revalidation.
 var assetTags = sync.OnceValue(func() map[string]string {
 	tree := assets()
 	tags := make(map[string]string)
@@ -64,9 +63,7 @@ var allowedAssets = map[string]bool{
 	"/fonts/Playfair-OFL.txt":            true,
 }
 
-// serveStatic answers one whitelisted asset. Unchanged assets answer 304 so the
-// fonts cost headers only, while Cache-Control stays "no-cache" rather than
-// "no-store": the response may be stored but is always revalidated.
+// Additional JavaScript modules must be listed individually in allowedAssets.
 func serveStatic(w http.ResponseWriter, r *http.Request) {
 	if !allowedAssets[r.URL.Path] {
 		http.NotFound(w, r)
@@ -74,7 +71,11 @@ func serveStatic(w http.ResponseWriter, r *http.Request) {
 	}
 	if tag, ok := assetTags()[r.URL.Path]; ok {
 		w.Header().Set("ETag", tag)
-		w.Header().Set("Cache-Control", "no-cache")
+		if strings.HasPrefix(r.URL.Path, "/fonts/") && strings.HasSuffix(r.URL.Path, ".woff2") {
+			w.Header().Set("Cache-Control", "private, max-age=86400")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		if matchesETag(r.Header.Get("If-None-Match"), tag) {
 			w.Header().Del("Content-Type")
 			w.Header().Del("Content-Length")

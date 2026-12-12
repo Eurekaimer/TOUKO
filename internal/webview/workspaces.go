@@ -3,6 +3,7 @@ package webview
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -191,6 +193,55 @@ func (m *workspaceSet) serve(w http.ResponseWriter, r *http.Request) {
 	request := r.Clone(context.WithValue(r.Context(), workspaceRequest{}, true))
 	request.URL.Path, request.URL.RawPath = "/"+parts[1], ""
 	server.ServeHTTP(w, request)
+}
+
+func (m *workspaceSet) libraryImageMember(ctx context.Context, lib, workspace string) (*Server, error) {
+	if !validLibraryID(lib) || !validWorkspaceID(workspace) {
+		return nil, os.ErrNotExist
+	}
+	view, err := m.libraryByID(lib)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(view.Workspaces, workspace) {
+		return nil, os.ErrNotExist
+	}
+	return m.open(ctx, workspace, false)
+}
+
+// A library token only authorizes opening images belonging to that library.
+// Never forward arbitrary workspace operations under this prefix.
+func (m *workspaceSet) serveLibraryImage(w http.ResponseWriter, r *http.Request) bool {
+	parts := strings.Split(r.URL.Path, "/")
+	if len(parts) != 9 || parts[3] != "w" || parts[5] != "api" || parts[6] != "assets" ||
+		(parts[8] != "image" && parts[8] != "open") {
+		return false
+	}
+	lib, workspace := parts[2], parts[4]
+	member, err := m.libraryImageMember(r.Context(), lib, workspace)
+	if errors.Is(err, os.ErrNotExist) {
+		m.root.fail(w, 404, "usage", "unknown library member")
+		return true
+	}
+	if err != nil {
+		m.root.respondError(w, err)
+		return true
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		csrf, err := m.libraryCSRF(lib)
+		if err != nil {
+			m.root.respondError(w, err)
+			return true
+		}
+		if r.Header.Get("Origin") != m.root.origin || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Touko-CSRF")), []byte(csrf)) != 1 {
+			m.root.fail(w, 403, "unauthorized", "exact Origin and this library's X-Touko-CSRF are required")
+			return true
+		}
+	}
+	request := r.Clone(context.WithValue(r.Context(), libraryRequest{}, lib))
+	request.URL.Path, request.URL.RawPath = "/"+strings.Join(parts[5:], "/"), ""
+	member.api(w, request)
+	return true
 }
 
 // close runs after the Host has joined all requests. The caller still owns the

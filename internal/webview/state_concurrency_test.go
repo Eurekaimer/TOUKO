@@ -52,7 +52,7 @@ func TestWorkspaceStateReadableWhileWorkMutexHeld(t *testing.T) {
 	}
 }
 
-func TestCommittedPreviewRemainsAvailableDuringMutation(t *testing.T) {
+func TestPreviewsRemainAvailableDuringMutation(t *testing.T) {
 	f := newFixture(t)
 	f.setup()
 	committedID, committedBytes := f.add()
@@ -84,20 +84,13 @@ func TestCommittedPreviewRemainsAvailableDuringMutation(t *testing.T) {
 		t.Fatal("committed preview waited for a mutation")
 	}
 
-	staged := preview(stagedID)
+	defer f.server.workMu.Unlock()
 	select {
-	case result := <-staged:
-		f.server.workMu.Unlock()
-		t.Fatalf("staged preview bypassed payload protection: status %d", result.Code)
-	case <-time.After(100 * time.Millisecond):
-	}
-	f.server.workMu.Unlock()
-	select {
-	case result := <-staged:
+	case result := <-preview(stagedID):
 		if result.Code != http.StatusOK || !bytes.Equal(result.Body.Bytes(), stagedBytes) {
 			t.Fatalf("staged preview: status %d", result.Code)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("staged preview did not resume")
+	case <-time.After(time.Second):
+		t.Fatal("staged preview waited for a mutation")
 	}
 }

@@ -649,6 +649,19 @@ func TestStaticAssetsRevalidateAndStayPrivate(t *testing.T) {
 		t.Fatalf("stale tag = %d with %d bytes, want the full asset", fresh.Code, fresh.Body.Len())
 	}
 
+	fontPath := "/fonts/monaspace-xenon-var.woff2"
+	font := f.request("GET", fontPath, nil, 200)
+	if font.Header().Get("Cache-Control") != "private, max-age=86400" || font.Header().Get("ETag") == "" {
+		t.Fatalf("font caching: %v", font.Header())
+	}
+	req := httptest.NewRequest("GET", testOrigin+fontPath, nil)
+	req.Header.Set("If-None-Match", font.Header().Get("ETag"))
+	cached := httptest.NewRecorder()
+	f.server.ServeHTTP(cached, req)
+	if cached.Code != 304 || cached.Body.Len() != 0 || cached.Header().Get("Cache-Control") != font.Header().Get("Cache-Control") {
+		t.Fatalf("font revalidation: %d %v", cached.Code, cached.Header())
+	}
+
 	// State responses must never be cacheable, whatever the static rule is.
 	state := f.request("GET", "/api/state", nil, http.StatusOK)
 	if got := state.Header().Get("Cache-Control"); got != "no-store" {

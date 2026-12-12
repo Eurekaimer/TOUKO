@@ -20,45 +20,48 @@ import (
 func (s *Server) preview(w http.ResponseWriter, r *http.Request, selector string) {
 	ctx := r.Context()
 	ifNoneMatch := r.Header.Get("If-None-Match")
-	var tag string
-	var notModified bool
-	st, asset, source, err := s.imageSnapshot(ctx, selector, func(st index.State, asset *domain.Asset, staged bool) bool {
-		switch blob := st.ImageBlobs[asset.ID]; {
-		case !staged && blob != "":
-			tag = `"git-` + string(blob) + `"`
-		case staged && asset.Object.HasHash():
-			tag = `"staged-` + asset.Object.Hash.String() + `"`
-		case staged:
-			tag = `"staged-` + selector + `"`
-		case asset.Object.HasHash():
-			tag = `"sha256-` + asset.Object.Hash.String() + `"`
-		default:
-			tag = `"asset-` + selector + "-" + string(st.Head) + `"`
-		}
-		notModified = matchesETag(ifNoneMatch, tag)
-		return notModified
+	query := r.URL.Query()
+	wantThumb := query.Get("variant") == "thumb" || query.Get("thumb") == "1"
+	snap, err := s.imageSnapshot(ctx, selector, func(snap *imageSnapshot) bool {
+		return !(wantThumb && snap.canThumbnail()) && matchesETag(ifNoneMatch, snap.tag)
 	})
 	if err != nil {
 		s.respondError(w, err)
 		return
 	}
-	if !notModified {
-		if source == nil {
-			source, err = s.openCommittedImage(ctx, st, asset)
-			if err != nil {
-				s.respondError(w, err)
-				return
-			}
+	if snap.file != nil {
+		defer snap.file.Close()
+	}
+	var source io.ReadCloser
+	if wantThumb && snap.canThumbnail() {
+		if served, original := s.thumbnail(w, r, snap); served {
+			return
+		} else {
+			source = original
 		}
+	}
+	if source != nil {
 		defer source.Close()
 	}
-	w.Header().Set("ETag", tag)
-	w.Header().Set("Cache-Control", "private, no-cache")
-	if notModified {
+	if matchesETag(ifNoneMatch, snap.tag) {
+		w.Header().Set("ETag", snap.tag)
+		w.Header().Set("Cache-Control", "private, no-cache")
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	object := asset.Object
+	if source == nil {
+		source, err = s.imageSource(ctx, snap)
+		if err != nil {
+			s.respondError(w, err)
+			return
+		}
+		if snap.file == nil {
+			defer source.Close()
+		}
+	}
+	w.Header().Set("ETag", snap.tag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	object := snap.asset.Object
 	w.Header().Set("Content-Type", object.MIME)
 	w.Header().Set("Content-Length", strconv.FormatInt(object.Size, 10))
 	w.Header().Set("Content-Disposition", "inline")
@@ -181,85 +184,84 @@ func (s *Server) indexedImageBlob(ctx context.Context, git repository.Reader, st
 	return repository.BlobID(entry.SHA), nil
 }
 
-// imageSnapshot revalidates metadata before opening any staged payload. On a
-// miss it pins that file under workMu so concurrent cleanup cannot unlink it
-// before open. For committed assets, immutable Git IDs outlive the lock.
-func (s *Server) imageSnapshot(ctx context.Context, selector string, revalidate func(index.State, *domain.Asset, bool) bool) (index.State, *domain.Asset, io.ReadCloser, error) {
-	var empty index.State
-	st, views, err := s.service.ReadView(ctx)
-	if err != nil {
-		return empty, nil, nil, err
+type imageSnapshot struct {
+	state  index.State
+	asset  *domain.Asset
+	staged bool
+	tag    string
+	file   *os.File
+}
+
+func imageTag(st index.State, asset *domain.Asset, staged bool) string {
+	switch blob := st.ImageBlobs[asset.ID]; {
+	case !staged && blob != "":
+		return `"git-` + string(blob) + `"`
+	case staged && asset.Object.HasHash():
+		return `"staged-` + asset.Object.Hash.String() + `"`
+	case staged:
+		return `"staged-` + asset.ID.String() + `"`
+	case asset.Object.HasHash():
+		return `"sha256-` + asset.Object.Hash.String() + `"`
+	default:
+		return `"asset-` + asset.ID.String() + "-" + string(st.Head) + `"`
 	}
-	found := false
-	for i := range views {
-		view := &views[i]
-		if view.Asset.ID.String() == selector {
-			staged := view.State == "added"
-			if revalidate(st, &view.Asset, staged) || !staged {
-				return st, &view.Asset, nil, nil
+}
+
+// Staged files are immutable. An open descriptor pins the bytes across cleanup;
+// if publication wins the race to unlink, refresh the snapshot exactly once.
+func (s *Server) imageSnapshot(ctx context.Context, selector string, metadataOnly func(*imageSnapshot) bool) (*imageSnapshot, error) {
+	for attempt := 0; ; attempt++ {
+		st, views, err := s.service.ReadView(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var snap *imageSnapshot
+		for i := range views {
+			view := &views[i]
+			if view.Asset.ID.String() == selector {
+				staged := view.State == "added"
+				snap = &imageSnapshot{state: st, asset: &view.Asset, staged: staged, tag: imageTag(st, &view.Asset, staged)}
+				break
 			}
-			found = true
-			break
 		}
-	}
-	if !found {
-		return empty, nil, nil, domain.ErrAssetNotFound
-	}
-	// Only staged payloads need protection from concurrent cleanup.
-	s.workMu.Lock()
-	defer s.workMu.Unlock()
-	st, views, err = s.service.ReadView(ctx)
-	if err != nil {
-		return empty, nil, nil, err
-	}
-	for i := range views {
-		view := &views[i]
-		if view.Asset.ID.String() != selector {
-			continue
+		if snap == nil {
+			return nil, domain.ErrAssetNotFound
 		}
-		staged := view.State == "added"
-		if revalidate(st, &view.Asset, staged) || !staged {
-			return st, &view.Asset, nil, nil
+		if !snap.staged || metadataOnly(snap) {
+			return snap, nil
 		}
-		payload := staging.PayloadPath(s.service.Dir, view.Asset)
-		file, err := os.Open(payload)
+		file, err := os.Open(staging.PayloadPath(s.service.Dir, *snap.asset))
 		if errors.Is(err, os.ErrNotExist) {
-			// A publication may have consumed the payload between the snapshot and
-			// this open. Re-read once: the asset is either committed now, in which
-			// case its bytes come from Git, or it is genuinely gone.
-			if latest, again, readErr := s.service.ReadView(ctx); readErr == nil {
-				for j := range again {
-					candidate := &again[j]
-					if candidate.Asset.ID.String() != selector {
-						continue
-					}
-					if candidate.State != "added" {
-						revalidate(latest, &candidate.Asset, false)
-						return latest, &candidate.Asset, nil, nil
-					}
-					break
-				}
+			if attempt == 0 {
+				continue
+			}
+			if snap.asset.Path != "" {
+				// Legacy imports reference committed bytes without a payload.
+				return snap, nil
 			}
 		}
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) && view.Asset.Path != "" {
-				// A legacy import references committed bytes without a staging payload.
-				return st, &view.Asset, nil, nil
-			}
-			return empty, nil, nil, fmt.Errorf("%w: staged image unavailable: %v", domain.ErrRepositoryCorrupt, err)
+			return nil, fmt.Errorf("%w: staged image unavailable: %v", domain.ErrRepositoryCorrupt, err)
 		}
 		info, err := file.Stat()
 		if err != nil {
 			file.Close()
-			return empty, nil, nil, err
+			return nil, err
 		}
-		if !info.Mode().IsRegular() || info.Size() != view.Asset.Object.Size {
+		if !info.Mode().IsRegular() || info.Size() != snap.asset.Object.Size {
 			file.Close()
-			return empty, nil, nil, fmt.Errorf("%w: staged image size", domain.ErrHashMismatch)
+			return nil, fmt.Errorf("%w: staged image size", domain.ErrHashMismatch)
 		}
-		return st, &view.Asset, file, nil
+		snap.file = file
+		return snap, nil
 	}
-	return empty, nil, nil, domain.ErrAssetNotFound
+}
+
+func (s *Server) imageSource(ctx context.Context, snap *imageSnapshot) (io.ReadCloser, error) {
+	if snap.file != nil {
+		return snap.file, nil
+	}
+	return s.openCommittedImage(ctx, snap.state, snap.asset)
 }
 
 func (s *Server) imageBlob(ctx context.Context, git repository.Reader, st index.State, path string) (repository.GitEntry, error) {
