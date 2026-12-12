@@ -6,7 +6,7 @@
 
 Keep your pictures in a Git repository you own.
 
-[![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.27.3%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/badge/license-MIT-9c5238)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-1b2a3d)](#install)
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/touko)
@@ -46,7 +46,7 @@ touko version
 
 On Windows, unpack the `.zip` and run `bin\touko-desktop.exe`; it needs the WebView2 Runtime. On macOS, copy `TOUKO.app` to Applications; if Gatekeeper blocks the first launch, open it from the context menu.
 
-The Linux desktop needs GTK3, WebKitGTK 4.1 and a tray host. Browser-based GitHub login needs [GitHub CLI](https://cli.github.com/) installed once. Both programs need Git 2.46 or newer.
+Building from source requires Go 1.27.3+. The MyGo 1.0 desktop app requires GTK 4.14+ and WebKitGTK 6.0 on Linux. Launching it again activates the existing window. Tray controls need a tray host. Browser-based GitHub login needs [GitHub CLI](https://cli.github.com/) installed once. Both programs need Git 2.46 or newer.
 
 Build from source:
 
@@ -160,13 +160,15 @@ objects before switching metadata and retains old objects.
 
 ## Boundaries
 
-One image can be up to 100 MB. WebP conversion only replaces the original when the result is smaller; GIF and WebP inputs keep their bytes. Previews are not a thumbnail service. Local repositories and private GitHub repositories do not produce public URLs unless Cloudflare is enabled explicitly. `rm` does not rewrite Git history.
+The gallery loads disk-cached thumbnails on demand. Details show the original. Double-click it to open it in the system default viewer on desktop or a new window in the browser. Click an upload card to inspect the full image before staging.
+
+One image can be up to 100 MB. WebP conversion only replaces the original when the result is smaller; GIF and WebP inputs keep their bytes. Local repositories and private GitHub repositories do not produce public URLs unless Cloudflare is enabled explicitly. `rm` does not rewrite Git history.
 
 The Linux/Wayland interface has been checked by hand. Windows and macOS builds pass CLI smoke tests; their GUI, tray and clipboard paths are still unverified on real desktops.
 
 ## Credits
 
-The name comes from Touko Nanami in *Yagate Kimi ni Naru*. Monaspace Xenon, LXGW WenKai, Quicksand and Playfair Display are licensed under SIL OFL. The native window comes from [MyGo](https://github.com/egoist/mygo).
+The name comes from Touko Nanami in *Yagate Kimi ni Naru*. Monaspace Xenon, LXGW WenKai, Quicksand (wordmark) and Kalam (hero headline) are licensed under SIL OFL. The native window comes from [MyGo](https://github.com/egoist/mygo).
 
 ## License
 

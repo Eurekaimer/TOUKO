@@ -15,7 +15,7 @@
  * in the repository" is answered by material before it is answered by reading.
  *
  * Four faces, one job each:
- *   "Playfair Display" italic  the headline only. Never body copy.
+ *   "Kalam"               the headline only. Never body copy.
  *   "Monaspace Xenon"     Latin letters, figures, controls; photographs' titles
  *                         use its oblique axis, like a caption in a hand.
  *   "LXGW WenKai"         every Chinese character.
@@ -54,15 +54,18 @@
   font-weight: 500 700;
   font-display: swap;
 }
-/* Hero only: a high-contrast italic with sturdy strokes, deliberately a face
- * with NO optical-size axis. Bodoni Moda's opsz thinned the headline as it grew
- * larger, which read as washed out at display size. Italic-only, so roman copy
- * can never reach it. */
 @font-face {
-  font-family: "Playfair Display";
-  src: url("/fonts/playfair-italic-latin.woff2") format("woff2");
-  font-style: italic;
-  font-weight: 400 900;
+  font-family: "Kalam";
+  src: url("/fonts/kalam-regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Kalam";
+  src: url("/fonts/kalam-bold.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 700;
   font-display: swap;
 }
 /* Logotype only: a round geometric alphabet subsetted to T, O, U and K. Using
@@ -131,7 +134,7 @@
     "Monaspace Xenon", "LXGW WenKai", "PingFang SC", "Hiragino Sans GB",
     "Microsoft YaHei", ui-monospace, monospace;
   --font-mark: "TOUKO Wordmark", "Monaspace Xenon", sans-serif;
-  --font-hero: "Playfair Display", "Monaspace Xenon", "LXGW WenKai", serif;
+  --font-hero: "Kalam", "Monaspace Xenon", "LXGW WenKai", cursive, sans-serif;
 
   /* Scale: 12 / 13 / 14 / 16 / 19 / 24, then the headline. */
   --fs-micro: 0.75rem; /* 12px — file facts, metadata values */
@@ -142,7 +145,7 @@
   --fs-h2: 1.5rem; /* 24px — section and dialog titles */
   --fs-hero: clamp(2.75rem, calc(var(--viewport-width) * 0.064), 5rem);
 
-  --lh-hero: 0.94;
+  --lh-hero: 1.12;
   --lh-tight: 1.24;
   --lh-read: 1.85; /* kai Chinese: more air than a sans needs */
   --lh-body: 1.7;
@@ -764,12 +767,7 @@ summary {
   height: 14px;
 }
 
-/* --- Hero -------------------------------------------------------------- *
- * The one loud moment. No eyebrow label, no rule, no supporting stat: a
- * Monaspace Xenon oblique at display size, its tracking pulled in as the size
- * grows, and one gloss line underneath. Everything else is quiet so this can be
- * the thing that is remembered.
- */
+/* --- Hero -------------------------------------------------------------- */
 .main-content {
   max-width: 1560px;
   margin: 0 auto;
@@ -780,10 +778,10 @@ summary {
 }
 .gallery-intro h1 {
   margin: 0;
-  font-family: var(--font-display);
+  font-family: var(--font-hero);
   font-size: var(--fs-hero);
-  font-style: oblique 8deg;
-  font-weight: 600;
+  font-style: normal;
+  font-weight: 700;
   line-height: var(--lh-hero);
   letter-spacing: -0.018em;
   text-wrap: balance;
@@ -1592,30 +1590,44 @@ progress {
   outline: var(--ring);
   outline-offset: 3px;
 }
+.upload-dialog {
+  width: min(760px, 94vw);
+}
 .upload-list {
-  max-height: 232px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(148px, 100%), 1fr));
+  gap: var(--space-3);
+  max-height: 380px;
   margin-bottom: var(--space-5);
   overflow: auto;
 }
-.upload-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
-}
-.upload-row img {
-  width: 44px;
-  height: 44px;
-  object-fit: cover;
+.upload-card {
+  position: relative;
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--mount-line);
   border-radius: var(--radius-photo);
   background: var(--mount);
 }
-.upload-row > div {
-  flex: 1;
-  min-width: 0;
+.upload-thumbnail {
+  display: block;
+  width: 100%;
+  height: 148px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
 }
-.upload-row strong {
+.upload-thumbnail img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: var(--radius-photo);
+}
+.upload-card > div {
+  padding: 6px 4px 2px;
+}
+.upload-card strong {
   display: block;
   font-size: var(--fs-sm);
   font-weight: 400;
@@ -1623,15 +1635,47 @@ progress {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.upload-row small {
+.upload-card small {
   display: block;
   margin-top: 2px;
   color: var(--muted);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }
-.upload-row .icon-button {
-  margin-right: -8px;
+.upload-card .icon-button {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  background: var(--page);
+  border: 1px solid var(--line);
+}
+.upload-lightbox {
+  width: min(1200px, 94vw);
+}
+.upload-lightbox::backdrop {
+  background: #142032bf;
+}
+.upload-lightbox h2 {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.upload-lightbox img {
+  display: block;
+  width: 100%;
+  height: calc(var(--viewport-height) * 0.68);
+  object-fit: contain;
+  background: var(--mount);
+  cursor: zoom-out;
+}
+.upload-lightbox nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  font-size: var(--fs-xs);
+  text-align: center;
 }
 .progress-area {
   display: flex;
@@ -1695,12 +1739,20 @@ progress {
 .preview-image-wrap .notice {
   max-width: 34ch;
 }
-.preview-original-label {
+#preview-image {
+  cursor: zoom-in;
+}
+#preview-open-external {
   position: absolute;
-  bottom: 14px;
-  left: var(--space-5);
-  color: var(--muted);
-  font-size: var(--fs-micro);
+  bottom: 12px;
+  background: var(--page);
+}
+.preview-image-wrap:has(#preview-open-external) {
+  padding-bottom: 64px;
+}
+.preview-dialog .toast {
+  position: absolute;
+  left: 50%;
 }
 .preview-details {
   max-height: calc(var(--viewport-height) - 140px);
@@ -2470,10 +2522,6 @@ progress {
   .dialog textarea,
   .dialog select {
     font-size: var(--fs-xs);
-  }
-  .upload-row img {
-    width: 40px;
-    height: 40px;
   }
   .preview-image-wrap {
     min-height: 240px;

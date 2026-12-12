@@ -52,15 +52,16 @@ var assetTags = sync.OnceValue(func() map[string]string {
 var allowedAssets = map[string]bool{
 	"/":       true,
 	"/app.js": true, "/style.css": true, "/favicon.png": true, "/favicon.svg": true,
-	"/fonts/monaspace-xenon-var.woff2":   true,
-	"/fonts/lxgw-wenkai-regular.woff2":   true,
-	"/fonts/lxgw-wenkai-medium.woff2":    true,
-	"/fonts/wordmark-quicksand.woff2":    true,
-	"/fonts/playfair-italic-latin.woff2": true,
-	"/fonts/Monaspace-OFL.txt":           true,
-	"/fonts/LXGW-OFL.txt":                true,
-	"/fonts/Quicksand-OFL.txt":           true,
-	"/fonts/Playfair-OFL.txt":            true,
+	"/fonts/monaspace-xenon-var.woff2": true,
+	"/fonts/lxgw-wenkai-regular.woff2": true,
+	"/fonts/lxgw-wenkai-medium.woff2":  true,
+	"/fonts/wordmark-quicksand.woff2":  true,
+	"/fonts/kalam-regular.woff2":       true,
+	"/fonts/kalam-bold.woff2":          true,
+	"/fonts/Monaspace-OFL.txt":         true,
+	"/fonts/LXGW-OFL.txt":              true,
+	"/fonts/Quicksand-OFL.txt":         true,
+	"/fonts/Kalam-OFL.txt":             true,
 }
 
 // Additional JavaScript modules must be listed individually in allowedAssets.

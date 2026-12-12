@@ -4,7 +4,7 @@ Webview 是 CLI 同一个核心的本地浏览器前端，不是独立云服务�
 
 ## 1. 构建与启动
 
-在项目根目录运行（构建需要 Go 1.27.1 或更高版本，以 `go.mod` 为准，以及支持 `show-ref --exists` 的 Git）：
+在项目根目录运行（构建需要 Go 1.27.3 或更高版本，以 `go.mod` 为准，以及支持 `show-ref --exists` 的 Git）：
 
 ```bash
 go build -o /tmp/touko-web ./cmd/touko
@@ -79,7 +79,9 @@ Git 传输优先使用进程已有的代理环境变量；没有代理环境时�
 4. 在待发布列表逐张点击「编辑图片信息」，分别设置标题、标签和分类；也可从图片卡片打开详情。「仓库文件名」是仓库内真正的时间戳文件名，「原始文件名」保留上传时的名字，因此 PNG 转 WebP 后不会再出现链接是 WebP、文件名却仍是 PNG 的歧义。还可检查实际仓库路径、UUID、尺寸、MIME 和可选的 SHA-256。
 5. 此时去 GitHub 看分支 HEAD，**不应因为上传而产生 commit**。
 
-每张最高100,000,000 bytes，单个网页请求最多500,000,000 bytes、100个文件；不支持的图片或失败输入不应留下半个批次。网页预览读取原图，不是假缩略图服务。
+每张最高100,000,000 bytes，单个网页请求最多500,000,000 bytes、100个文件；不支持的图片或失败输入不应留下半个批次。桌面版点击上传区会打开系统图片选择器，也可拖放或粘贴。点击预览卡片查看大图、像素尺寸和文件大小，左右方向键切换图片，按 Esc 返回上传队列。
+
+图库按需加载缓存在本机磁盘的 WebP 缩略图（最长边 480 px，GIF 和小图直接使用原图）。详情始终读取原图。双击详情图片或点击下方按钮，桌面版会用系统默认看图程序打开原图，`touko serve` 则在浏览器新窗口打开。
 
 单工作区上传只读取并校验本机图片、写入暂存，不会为暂存先克隆仓库或检查远端 HEAD；提交时仍会检查权威 HEAD，冲突时保留暂存。统一图库为了按 140 MB 水位分配成员，需要验证仓库完整 tree 和当前暂存，因此可能联网；成员数是仓库数，不是图片数。同一批中的每张图片都有各自的待发布记录。
 
@@ -223,9 +225,9 @@ CLI `reindex` 对 GitHub 先更新 clone，完整校验固定快照、图片描�
 
 ## 7. 视觉资源与设计
 
-色板来自用户指定方向：奶油米色（纸 #f7f3ea）与深藏蓝（墨 #1b2a3d）呼应校服，珊瑚橙作「已暂存/当前」强调色，暗樱红只用于破坏性操作与「已修改」，卡纸色（#e5dcc9）作侧栏与照片衬底。整套设计由 Anthropic 公开的 `frontend-design` skill 逐条审查后重建：页面只有一种材质（纸），状态靠**材质**而非阴影区分——已提交的照片坐在卡纸衬底上，暂存中的坐在牛皮纸色衬底上并把压边线变成珊瑚色；圆角分四级承担层级；全页 `text-transform` 为 0、无渐变、无 `rgba(0,0,0,…)` 页面阴影。中文用 LXGW 文楷（楷体笔画更细，故正文 16px/行高 1.85，对比度 5.64:1，相对旧设定实测墨量 +7.6%），拉丁与数字以及 hero 标题都用 Monaspace Xenon（hero 走 oblique 轴）；刻意避开带光学尺寸轴的字面，否则字号越大笔画越细、观感发虚。
+色板来自用户指定方向：奶油米色（纸 #f7f3ea）与深藏蓝（墨 #1b2a3d）呼应校服，珊瑚橙作「已暂存/当前」强调色，暗樱红只用于破坏性操作与「已修改」，卡纸色（#e5dcc9）作侧栏与照片衬底。已提交的照片坐在卡纸衬底上，暂存中的坐在牛皮纸色衬底上并把压边线变成珊瑚色。
 
-英数与拉丁文本使用自托管的 Monaspace Xenon（oblique 走 slnt 轴），中文使用 LXGW 文楷（霞鹜文楷，楷体正文面），左上角 TOUKO 字标另有子集化的圆几何字体（Quicksand，仅 T/O/U/K 四字形，1.3KB，并按字对做光学字距）。五者均为 SIL OFL，许可证随字体内嵌；LXGW 的附加许可明确允许为 web 交付子集化为 WOFF2。原图 `logo/touko-logo.png` 保持不变，页面内只使用从它派生的 favicon（`favicon.png`），不再放角色图条带；不主张角色或原图版权，分发衍生图片前应自行确认授权。界面无需外部 CDN 即可显示字体、图标与 favicon。
+英数与拉丁文本使用自托管的 Monaspace Xenon（oblique 走 slnt 轴），中文使用 LXGW 文楷，左上角 TOUKO 字标使用 Quicksand 子集，仅图库首页大标题使用 Indian Type Foundry 的 Kalam。四者均为 SIL OFL，许可证随字体内嵌；LXGW 的附加许可明确允许为 web 交付子集化为 WOFF2。原图 `logo/touko-logo.png` 保持不变，页面内只使用从它派生的 favicon（`favicon.png`），不再放角色图条带；不主张角色或原图版权，分发衍生图片前应自行确认授权。界面无需外部 CDN 即可显示字体、图标与 favicon。
 
 ## 8. 已实现的连接交互与桌面计划
 
@@ -246,9 +248,9 @@ CLI `reindex` 对 GitHub 先更新 clone，完整校验固定快照、图片描�
 单独运行 `touko-desktop` 会像 PicGo 一样出现独立窗口，没有浏览器地址栏，也不启动完整 Chrome/Firefox，不使用 Electron。它复用同一个 `webview.Listen` 后端与内嵌 UI，不另写图片管理逻辑。
 
 - **窗口生命周期**：关闭窗口只是**隐藏**并继续本地服务（HTTP + SQLite 保留），托盘菜单的“显示主窗口”再把它叫回来；“退出 TOUKO”、窗口管理器请求或 SIGINT/SIGTERM 才走完整退出：取消并 join 请求 → `Host.Close` → `Service.Close`，端口释放。实测：关闭窗口后进程仍在、页面仍 200、托盘项仍在；托盘“退出”与 `SIGTERM` 都是 exit 0 且端口释放。
-- **托盘菜单**：显示主窗口 / 在浏览器中打开 / 打开工作区目录 / 分隔线 / 退出。GNU/Linux 走 StatusNotifier（AppIndicator），点击图标直接弹出这个菜单；菜单项由 `browser.Open` 调用系统默认处理程序，失败写 stdout 而不是静默。
+- **单实例与托盘**：再次启动会激活已有窗口。托盘菜单可显示主窗口、在浏览器中打开、打开工作区目录或退出。
 - **没有托盘宿主时**：若 `libayatana-appindicator` 或托盘宿主不可用，程序明确打印“关闭窗口即停止 TOUKO”，并且不再隐藏窗口——不会出现窗口关掉又没有任何入口的僵死状态。
-- **系统 WebView 仍有渲染内核**：需要 Linux GTK3 + WebKitGTK 4.1、Windows WebView2 或 macOS WKWebView；窗口进程会派生 WebKitWebProcess/WebKitNetworkProcess，因此**不能**承诺“没有内核”或“一定比 PicGo 省内存”。
+- **系统 WebView 仍有渲染内核**：MyGo 1.0 在 Linux 上需要 GTK 4.14+ 和 WebKitGTK 6.0，Windows 使用 WebView2，macOS 使用 WKWebView；窗口进程会派生 WebKitWebProcess/WebKitNetworkProcess，因此**不能**承诺“没有内核”或“一定比 PicGo 省内存”。
 
 #### 面板/任务栏图标（不是 Noctalia 专属）
 
@@ -256,7 +258,7 @@ CLI `reindex` 对 GitHub 先更新 clone，完整校验固定快照、图片描�
 
 因此发行包装必须做到两点，缺一项就会看到“托盘有图标、任务栏没有”：
 
-1. 安装的桌面条目文件名与窗口 app_id 相同。MyGo/GTK3 下 app_id 是**可执行文件基名**（`touko-desktop`），所以装的是 `/usr/share/applications/touko-desktop.desktop`（同时写 `StartupWMClass=touko-desktop` 兼顾 X11 的 WM_CLASS 匹配）。把二进制改名后 app_id 会跟着变，图标查找随即失效。
+1. 安装的桌面条目文件名与窗口 app_id 对应：`/usr/share/applications/touko-desktop.desktop`（同时写 `StartupWMClass=touko-desktop` 兼顾 X11 的 WM_CLASS 匹配）。
 2. 图标按尺寸装进 `hicolor/<N>x<N>/apps/touko.png`（另放 `/usr/share/pixmaps/touko.png` 兼容旧面板）。
 
 图标由 `packaging/make-icons.py` 从用户原始 logo 裁出方形（头像与照片卡那一块）再生成 16/24/32/48/64/128/256 阶梯；原图本身不进入仓库与包，只有派生 PNG 被提交。实测：未安装条目时任务栏槽位是通用占位图标，装入 `touko-desktop.desktop` 与 hicolor 图标后同一窗口变成 TOUKO 图标。
@@ -265,6 +267,6 @@ CLI `reindex` 对 GitHub 先更新 clone，完整校验固定快照、图片描�
 
 ### C. 桌面桥接的设计约束
 
-- MyGo 0.5.5 通过弱引用查找托盘菜单项；Go 侧必须在应用生命周期内持有 `Tray` 和 `Menu`，否则可见菜单可能失去点击处理。
+- Go 侧在应用生命周期内持有 `Tray` 和 `Menu`，避免可见菜单失去点击处理。
 - 关闭窗口默认隐藏，但退出过程中必须允许窗口真正关闭；无条件 `PreventDefault` 会阻止 `App.Quit()` 完成。
 - 原生桥接只信任本次 loopback origin。窗口的 `PageOptions.TrustedOrigins` 必须包含它，网页通过 `window.mygo.call` 调用绑定服务；剪贴板图片经能力 URL 读取，不暴露任意本地文件路径。

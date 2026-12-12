@@ -276,8 +276,6 @@
         </header>
         <div id="operation-progress" class="notice operation-progress" role="status" aria-live="polite" hidden></div>
         <div class="main-content">
-          <!-- Hero: the one place the Bodoni italic is allowed to speak. No
-               eyebrow, no rule — the headline and its gloss, then air. -->
           <section class="gallery-intro" aria-labelledby="gallery-title">
             <h1 id="gallery-title" lang="en">Your little gallery</h1>
             <p class="gallery-subtitle" lang="en">
@@ -851,6 +849,21 @@
       </form>
     </dialog>
 
+    <dialog id="upload-lightbox" class="dialog upload-lightbox" aria-labelledby="lightbox-name">
+      <div class="dialog-header">
+        <h2 id="lightbox-name"></h2>
+        <button type="button" class="icon-button" data-close aria-label="关闭大图预览">
+          <svg class="icon"><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <img id="lightbox-image" alt="图片预览" />
+      <nav aria-label="切换预览图片">
+        <button type="button" class="button secondary" id="lightbox-prev">上一张</button>
+        <span id="lightbox-info" aria-live="polite"></span>
+        <button type="button" class="button secondary" id="lightbox-next">下一张</button>
+      </nav>
+    </dialog>
+
     <dialog id="import-dialog" class="dialog" aria-labelledby="import-heading">
       <div class="dialog-header">
         <h2 id="import-heading">导入旧图库 / PicGo</h2>
@@ -909,7 +922,8 @@
           <p id="preview-image-error" class="notice error" hidden>
             原图暂时不可用。请检查仓库连接后重新打开详情。
           </p>
-          <span class="preview-original-label">原图</span>
+          <button type="button" class="button secondary" id="preview-open-external">新窗口打开原图</button>
+          <div class="toast" id="preview-toast" role="status" hidden></div>
         </div>
         <form id="edit-form" class="preview-details">
           <div id="preview-state" class="asset-state"></div>

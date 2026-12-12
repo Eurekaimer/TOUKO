@@ -33,6 +33,7 @@ let state = null;
 let view = null;
 let busy = false;
 let currentKey = null;
+let deliverySequence = 0;
 let uploadFiles = [];
 // Estimated stored size per selected file. Keyed by File identity and cleared
 // whenever the WebP option or its quality changes.
@@ -49,7 +50,8 @@ let branchesLoading = false;
 let repositoryDialogSequence = 0;
 let githubRequestSequence = 0;
 let branchRequestSequence = 0;
-let clipboardBusy = false;
+let readingFiles = false;
+let lightboxIndex = 0;
 let operationRetry = null;
 // Browser authorization always talks to the root server, even when the dialog
 // was opened from one workspace. The root CSRF token is therefore cached
@@ -252,7 +254,7 @@ function localCopyMember() {
 // throws so callers can offer an honest manual fallback instead of claiming a
 // copy that did not happen.
 async function writeClipboard(text) {
-  const bridge = desktopBridge();
+  const bridge = desktop?.clipboard;
   if (bridge) return bridge.WriteText(text);
   if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
   throw new Error("当前环境不支持写入剪贴板");
@@ -1100,8 +1102,9 @@ function updateActions() {
   $("open-publish").disabled =
     busy || !(view.changes.length || view.members.some((entry) => entry.publication));
   $("setup-action").disabled = busy;
-  $("upload-submit").disabled = busy || !uploadFiles.length || !initialized;
-  $("upload-paste").disabled = busy || clipboardBusy;
+  $("upload-submit").disabled = busy || readingFiles || !uploadFiles.length || !initialized;
+  $("upload-paste").disabled = busy || readingFiles;
+  $("upload-files").disabled = busy || readingFiles;
   $("commit-submit").disabled =
     busy || !(view.changes.length || view.members.some((entry) => entry.publication));
   $("reset-staged").disabled =
@@ -1375,8 +1378,12 @@ function visibleAssets() {
       return order || keyOf(a).localeCompare(keyOf(b));
     });
 }
-function imageURL(entry) {
-  return apiURL(`assets/${entry.asset.id}/image`, `/w/${entry.workspace}`);
+function assetPrefix(entry) {
+  // Library member routes require the library token, not the member token.
+  return isLibraryURL ? `${viewPrefix}/w/${entry.workspace}` : viewPrefix;
+}
+function imageURL(entry, { thumb = false } = {}) {
+  return apiURL(`assets/${entry.asset.id}/image${thumb ? "?variant=thumb" : ""}`, assetPrefix(entry));
 }
 // canCopyReference reports whether this picture can have a public delivery URL at
 // all: private or local repositories deliberately produce none.
@@ -1458,14 +1465,14 @@ function card(entry) {
   img.alt = asset.title || asset.original_name;
   img.loading = "lazy";
   img.decoding = "async";
-  img.src = imageURL(entry);
+  img.src = imageURL(entry, { thumb: true });
   img.addEventListener(
     "error",
     () => {
       const error = element("span", "card-image-error");
       error.append(
         icon("image"),
-        element("span", "", "原图读取失败，点开可以查看详情"),
+        element("span", "", "缩略图读取失败，点开可以查看详情"),
       );
       open.replaceChildren(error);
     },
@@ -1748,12 +1755,39 @@ function selectedPreviewValues(field) {
   return [...$(`edit-${field}`).querySelectorAll("input:checked")].map((input) => input.value);
 }
 
+let previewToastTimer;
+async function openOriginal() {
+  const entry = viewForKey(currentKey);
+  const trigger = $("preview-open-external");
+  if (!entry || trigger.disabled) return;
+  trigger.disabled = true;
+  clearError("edit-error");
+  try {
+    const data = await api(`assets/${entry.asset.id}/open`, {}, assetPrefix(entry));
+    if (data.mode === "browser" && data.url) {
+      window.open(data.url, "_blank", "noopener,noreferrer");
+    } else if (data.mode === "desktop") {
+      const notice = $("preview-toast");
+      clearTimeout(previewToastTimer);
+      notice.textContent = "已用系统默认程序打开原图";
+      notice.hidden = false;
+      previewToastTimer = setTimeout(() => { notice.hidden = true; }, 2400);
+    } else {
+      throw new Error("无法打开原图。");
+    }
+  } catch (error) {
+    showError("edit-error", error);
+  } finally {
+    trigger.disabled = false;
+  }
+}
 function openPreview(key) {
   const entry = viewForKey(key);
   if (!entry) return;
   currentKey = key;
   const { asset } = entry;
   const member = memberForAsset(entry);
+  $("preview-toast").hidden = true;
   $("preview-image-error").hidden = true;
   $("preview-image").hidden = false;
   $("preview-image").src = imageURL(entry);
@@ -1794,13 +1828,10 @@ function openPreview(key) {
   const showDelivery = publicGitHub || (location?.backend === "github" && !!location.private && cloudflare);
   $("delivery-controls").hidden = !showDelivery;
   $("delivery-unavailable").hidden = showDelivery;
-  $("delivery-url").hidden = true;
-  $("delivery-url").value = "";
-  configureProviders(member);
-  $("delivery-note").textContent = deliveryNote(entry, $("url-provider").value);
   clearError("edit-error");
   updateDeliveryControls();
   showDialog("preview-dialog");
+  void loadDeliveryURL();
 }
 function pendingGroups() {
   const groups = new Map();
@@ -1944,22 +1975,20 @@ function removeAssets(keys) {
 function releaseUploadFiles() {
   uploadFiles.forEach(({ url }) => URL.revokeObjectURL(url));
   uploadFiles = [];
+  $("upload-list").replaceChildren();
   clearUploadEstimates();
   $("upload-files").value = "";
   renderUploadFiles();
 }
-function setUploadFiles(files, append = false) {
+function setUploadFiles(files) {
   if (busy) return;
   clearError("upload-error");
-  const combined = [
-    ...(append ? uploadFiles.map(({ file }) => file) : []),
-    ...files,
-  ];
   const limit = view?.kind === "library" ? 20_000_000 : 100_000_000;
+  const queued = uploadFiles.reduce((total, { file }) => total + file.size, 0);
   if (
-    combined.length > 100 ||
-    combined.some((file) => file.size > limit) ||
-    combined.reduce((total, file) => total + file.size, 0) > 500_000_000
+    uploadFiles.length + files.length > 100 ||
+    files.some((file) => file.size > limit) ||
+    files.reduce((total, file) => total + file.size, queued) > 500_000_000
   ) {
     showError(
       "upload-error",
@@ -1969,12 +1998,7 @@ function setUploadFiles(files, append = false) {
     );
     return;
   }
-  uploadFiles.forEach(({ url }) => URL.revokeObjectURL(url));
-  uploadFiles = combined.map((file) => ({
-    file,
-    url: URL.createObjectURL(file),
-  }));
-  renderUploadFiles();
+  for (const file of files) uploadFiles.push({ file, url: URL.createObjectURL(file) });
   void estimateUploads();
 }
 function convertibleToWebP(file) {
@@ -2042,39 +2066,67 @@ async function estimateUploads() {
     }
   }
 }
+function showUploadImage(index) {
+  if (busy || readingFiles) return;
+  const count = uploadFiles.length;
+  lightboxIndex = (index + count) % count;
+  const { file, url } = uploadFiles[lightboxIndex];
+  const image = $("lightbox-image");
+  const info = $("lightbox-info");
+  const summary = `${lightboxIndex + 1} / ${count} · ${bytes(file.size)}`;
+  $("lightbox-name").textContent = file.name;
+  $("lightbox-prev").disabled = $("lightbox-next").disabled = count === 1;
+  info.textContent = summary;
+  image.onload = () => {
+    info.textContent = `${summary} · ${image.naturalWidth} × ${image.naturalHeight} px`;
+  };
+  image.onerror = () => { info.textContent = `${summary} · 无法预览图片`; };
+  image.src = url;
+  showDialog("upload-lightbox");
+}
+function uploadCard(item) {
+  const { file, url } = item;
+  const card = element("div", "upload-card");
+  const preview = button("", "upload-thumbnail", () => showUploadImage(uploadFiles.indexOf(item)));
+  preview.setAttribute("aria-label", `预览 ${file.name}`);
+  const image = element("img");
+  image.alt = "图片预览";
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.src = url;
+  preview.append(image);
+  const info = element("div");
+  const name = element("strong", "", file.name);
+  name.title = file.name;
+  info.append(name, element("small"));
+  const remove = button("", "icon-button", () => {
+    if (busy) return;
+    uploadFiles.splice(uploadFiles.indexOf(item), 1);
+    URL.revokeObjectURL(url);
+    uploadEstimates.delete(file);
+    card.remove();
+    void estimateUploads();
+  });
+  remove.append(icon("close"));
+  remove.setAttribute("aria-label", `移除上传文件 ${file.name}`);
+  card.append(preview, info, remove);
+  return card;
+}
 function renderUploadFiles() {
-  $("upload-list").replaceChildren();
+  const list = $("upload-list");
   const webp = $("upload-webp").checked;
-  uploadFiles.forEach(({ file, url }, index) => {
-    const row = element("div", "upload-row");
-    const image = element("img");
-    image.src = url;
-    image.alt = "";
-    image.addEventListener(
-      "error",
-      () => {
-        image.hidden = true;
-      },
-      { once: true },
-    );
-    const info = element("div");
-    const meta = element("small", "", bytes(file.size));
+  uploadFiles.forEach((item, index) => {
+    const { file } = item;
+    // Estimates arrive one at a time. Keep the mounted images and focus intact.
+    if (!list.children[index]) list.append(uploadCard(item));
+    const meta = list.children[index].querySelector("small");
+    meta.textContent = bytes(file.size);
     if (webp && convertibleToWebP(file)) {
       const estimate = uploadEstimates.get(file);
       meta.textContent = estimate
         ? `${bytes(file.size)} → 预计 ${bytes(estimate.estimated_bytes)}（${savedLabel(estimate)}）`
         : `${bytes(file.size)} · 正在预估转换后体积…`;
     }
-    info.append(element("strong", "", file.name), meta);
-    const remove = button("", "icon-button", () =>
-      setUploadFiles(
-        uploadFiles.filter((_, i) => i !== index).map(({ file }) => file),
-      ),
-    );
-    remove.append(icon("close"));
-    remove.setAttribute("aria-label", `移除上传文件 ${file.name}`);
-    row.append(image, info, remove);
-    $("upload-list").append(row);
   });
   const originalTotal = uploadFiles.reduce((total, { file }) => total + file.size, 0);
   const convertible = uploadFiles.filter(({ file }) => convertibleToWebP(file));
@@ -2112,8 +2164,7 @@ function openUpload(files) {
   // A non-text control is focused so Ctrl+V pastes an image instead of text.
   $("upload-filename").disabled = $("upload-timestamp").checked;
   showDialog("upload-dialog", "upload-paste");
-  if (files)
-    setUploadFiles(files, $("upload-dialog").open && uploadFiles.length > 0);
+  if (files) setUploadFiles(files);
 }
 function uploadFields() {
   const data = new FormData();
@@ -2228,98 +2279,89 @@ function upload() {
       }
     }
     if (failedIndexes.size) {
-      const kept = uploadFiles.filter((_, index) => failedIndexes.has(index));
-      uploadFiles.forEach(({ url }) => URL.revokeObjectURL(url));
-      uploadFiles = kept.map(({ file }) => ({ file, url: URL.createObjectURL(file) }));
+      uploadFiles = uploadFiles.filter(({ file, url }, index) => {
+        if (failedIndexes.has(index)) return true;
+        URL.revokeObjectURL(url);
+        uploadEstimates.delete(file);
+        return false;
+      });
+      $("upload-list").replaceChildren();
       renderUploadFiles();
-      $("upload-dialog").open;
       return body;
     }
     return body;
   });
 }
-function pasteErrorIsPermanent(error) {
-  return /no image|no local file|not supported|denied|permission/i.test(
-    error?.message || "",
-  );
-}
-// MyGo injects one runtime as window.mygo; bound services are reached by name
-// through mygo.call, not as globals. A browser simply has no runtime.
-function desktopBridge() {
+// MyGo injects one runtime, not a global object per service.
+async function desktopBridge() {
   const runtime = window.mygo;
-  if (!runtime || typeof runtime.call !== "function") return null;
+  if (typeof runtime?.call !== "function") return null;
+  const call = runtime.call.bind(runtime);
+  const capabilities = await call("DesktopShell.Capabilities");
+  if (!capabilities.desktop) return null;
   return {
-    Read: () => runtime.call("DesktopClipboard.Read"),
-    Release: (token) => runtime.call("DesktopClipboard.Release", token ?? ""),
-    WriteText: (text) => runtime.call("DesktopClipboard.WriteText", text),
+    externalOpen: capabilities.externalOpen,
+    OpenURL: (url) => call("DesktopShell.OpenURL", url),
+    dialog: capabilities.nativeDialog && {
+      read: () => call("DesktopDialog.PickImages"),
+      release: (token) => call("DesktopDialog.Release", token),
+    },
+    clipboard: capabilities.clipboard && {
+      read: () => call("DesktopClipboard.Read"),
+      release: (token) => call("DesktopClipboard.Release", token),
+      WriteText: (text) => call("DesktopClipboard.WriteText", text),
+    },
   };
 }
-function supportedClipboardType(type) {
-  return ["image/png", "image/jpeg", "image/gif"].includes(type);
-}
-// pasteUpload appends successfully read clipboard images to the existing queue
-// and leaves every previously queued file untouched. The capability URLs are
-// released in `finally`, so a failed fetch cannot leave snapshots behind.
-async function pasteUpload() {
-  if (busy || clipboardBusy || !ready()) return;
-  const bridge = desktopBridge();
-  clearError("upload-error");
-  clipboardBusy = true;
-  updateActions();
-  const sequence = refreshSequence;
+async function desktopFiles(source) {
+  const batch = await source.read();
   try {
-    if (bridge) {
-      const batch = await bridge.Read();
-      const files = [];
-      for (const entry of batch.files || []) {
-        const response = await fetch(entry.url);
-        if (!response.ok)
-          throw new Error(`剪贴板图片读取失败（HTTP ${response.status}）`);
-        const blob = await response.blob();
-        files.push(new File([blob], entry.name, { type: entry.type || blob.type }));
-      }
-      if (sequence !== refreshSequence) return;
-      if (!files.length) throw new Error("剪贴板里没有可用的图片或文件。");
-      setUploadFiles(files, true);
-      return;
-    }
-    if (!navigator.clipboard?.read)
-      throw new Error(
-        "此浏览器不支持读取剪贴板图片。请使用「选择文件」、拖放，或在桌面版中粘贴。",
-      );
-    const items = await navigator.clipboard.read();
     const files = [];
-    for (const item of items) {
-      const type = item.types.find(supportedClipboardType);
-      if (!type) continue;
-      const blob = await item.getType(type);
-      const extension = type === "image/png" ? "png" : type === "image/jpeg" ? "jpg" : "gif";
-      files.push(new File([blob], `clipboard.${extension}`, { type }));
+    for (const entry of batch.files || []) {
+      const response = await fetch(entry.url);
+      if (!response.ok) throw new Error(`图片读取失败（HTTP ${response.status}）`);
+      const blob = await response.blob();
+      files.push(new File([blob], entry.name, { type: entry.type || blob.type }));
     }
-    if (!files.length)
-      throw new Error(
-        "剪贴板里没有 PNG、JPEG 或 GIF 图片。浏览器无法读取本地文件路径，请改用「选择文件」或拖放。",
-      );
-    if (sequence !== refreshSequence) return;
-    setUploadFiles(files, true);
-  } catch (error) {
-    showError("upload-error", error);
+    return files;
   } finally {
-    clipboardBusy = false;
-    updateActions();
-    const bridgeAfter = desktopBridge();
-    if (bridgeAfter)
-      try {
-        await bridgeAfter.Release("");
-      } catch {
-        // Releasing a batch that was already gone is not a user-facing failure.
-      }
+    await source.release(batch.token);
   }
 }
-async function importFiles(files) {
-  for (const file of files) {
-    if (!supportedClipboardType(file.type)) continue;
-    setUploadFiles([file], true);
+function supportedClipboardType(type) {
+  return ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(type);
+}
+async function browserClipboardFiles() {
+  if (!navigator.clipboard?.read)
+    throw new Error("此浏览器不支持读取剪贴板图片。请使用「选择文件」、拖放，或在桌面版中粘贴。");
+  const items = await navigator.clipboard.read();
+  const files = [];
+  for (const item of items) {
+    const type = item.types.find(supportedClipboardType);
+    if (!type) continue;
+    const blob = await item.getType(type);
+    const extension = type === "image/jpeg" ? "jpg" : type.slice(6);
+    files.push(new File([blob], `clipboard.${extension}`, { type }));
+  }
+  return files;
+}
+async function readUploadFiles(source = desktop?.clipboard) {
+  if (busy || readingFiles || !ready()) return;
+  clearError("upload-error");
+  readingFiles = true;
+  updateActions();
+  const sequence = uploadSequence;
+  try {
+    const files = source ? await desktopFiles(source) : await browserClipboardFiles();
+    if (sequence !== uploadSequence || !$("upload-dialog").open) return;
+    if (files.length) setUploadFiles(files);
+    else if (!source || source !== desktop.dialog)
+      throw new Error("剪贴板里没有可用的图片或文件。");
+  } catch (error) {
+    if (sequence === uploadSequence) showError("upload-error", error);
+  } finally {
+    readingFiles = false;
+    updateActions();
   }
 }
 function authDialogCurrent() {
@@ -3351,6 +3393,36 @@ async function syncCloudflareMembers(members, options = {}) {
     describe: (result) => cloudflareResultSummary(result),
   });
 }
+// Preview loads and explicit copies share a field. The newest action wins,
+// including when the user switches away and back to the same photo or provider.
+function beginDeliveryRequest() {
+  const sequence = ++deliverySequence;
+  const key = currentKey;
+  const provider = $("url-provider").value;
+  return () => sequence === deliverySequence && currentKey === key &&
+    $("url-provider").value === provider && $("preview-dialog").open;
+}
+function displayDelivery(text, markdown = false) {
+  const field = $("delivery-url");
+  field.value = text;
+  field.hidden = !text;
+  field.setAttribute("aria-label", markdown ? "图片 Markdown" : "图片公开链接");
+}
+async function loadDeliveryURL() {
+  const current = beginDeliveryRequest();
+  displayDelivery("");
+  const entry = viewForKey(currentKey);
+  if (!entry || $("delivery-controls").hidden) return;
+  const provider = $("url-provider").value;
+  $("delivery-note").textContent = deliveryNote(entry, provider);
+  if (!provider || (provider === "cloudflare" && !cloudflareReady(memberForAsset(entry), entry))) return;
+  try {
+    const delivered = await deliveryText(false);
+    if (current()) displayDelivery(delivered.text);
+  } catch {
+    // Leave the field hidden. Explicit copies retry and surface any error.
+  }
+}
 // deliveryText resolves the delivery URL once and returns the exact text plus
 // whether it is committed, so every copy path shares the same escaping rules.
 async function deliveryText(markdown, key = currentKey) {
@@ -3374,7 +3446,7 @@ async function deliveryText(markdown, key = currentKey) {
 // synchronously with a promise payload, so the browser still sees the user's
 // gesture while the link is requested; the desktop bridge has no such rule.
 async function copyReference(markdown, key = currentKey) {
-  const bridge = desktopBridge();
+  const bridge = desktop?.clipboard;
   if (bridge) {
     const delivered = await deliveryText(markdown, key);
     await bridge.WriteText(delivered.text);
@@ -3405,12 +3477,12 @@ async function copyReference(markdown, key = currentKey) {
   return delivered;
 }
 async function copyDelivery(markdown) {
+  const current = beginDeliveryRequest();
   clearError("edit-error");
   try {
     const delivered = await copyReference(markdown);
-    $("delivery-url").hidden = false;
-    $("delivery-url").value = delivered.text;
-    $("delivery-url").setAttribute("aria-label", markdown ? "图片 Markdown" : "图片公开链接");
+    if (!current()) return;
+    displayDelivery(delivered.text, markdown);
     $("delivery-note").textContent = $("url-provider").value === "cloudflare"
       ? "链接来自已同步并经过服务端核对的 R2 对象；自定义域 CDN 缓存可能有延迟。"
       : delivered.committed
@@ -3420,18 +3492,19 @@ async function copyDelivery(markdown) {
       ? `已复制${markdown ? " Markdown" : "图片链接"}`
       : "已复制，但图片还没发布，提交后才能访问。");
   } catch (error) {
+    if (!current()) return;
     // A failed request or a rejected clipboard write must never claim success.
     // A Cloudflare URL request re-validates the live R2 object; when that HEAD
     // fails the server downgrades the receipt, so reload the view before
     // leaving the controls enabled. Never substitute another provider's URL.
     if ($("url-provider").value === "cloudflare") {
-      $("delivery-url").hidden = true;
-      $("delivery-url").value = "";
+      displayDelivery("");
       try {
         await refreshState();
       } catch {
         // Keep the original error; the next refresh will retry the state.
       }
+      if (!current()) return;
       updateDeliveryControls();
       const entry = viewForKey(currentKey);
       const member = entry ? memberForAsset(entry) : null;
@@ -3443,14 +3516,14 @@ async function copyDelivery(markdown) {
     }
     try {
       const delivered = await deliveryText(markdown);
-      $("delivery-url").hidden = false;
-      $("delivery-url").value = delivered.text;
+      if (!current()) return;
+      displayDelivery(delivered.text, markdown);
       $("delivery-url").focus();
       $("delivery-url").select();
     } catch {
       // Keep the original error: it explains why nothing could be copied.
     }
-    showError("edit-error", error);
+    if (current()) showError("edit-error", error);
   }
 }
 // memberOperation runs one action per member in order and reports each result.
@@ -3702,7 +3775,24 @@ function bindEvents() {
     $(id).addEventListener("input", () => changeAppearance(field, Number($(id).value)));
   }
   document.addEventListener("wheel", zoomFontWheel, { passive: false });
-  $("upload-paste").addEventListener("click", () => void pasteUpload());
+  $("upload-paste").addEventListener("click", () => void readUploadFiles());
+  if (desktop?.dialog) {
+    $("upload-files").addEventListener("click", (event) => {
+      event.preventDefault();
+      void readUploadFiles(desktop.dialog);
+    });
+  }
+  const lightbox = $("upload-lightbox");
+  $("lightbox-prev").addEventListener("click", () => showUploadImage(lightboxIndex - 1));
+  $("lightbox-next").addEventListener("click", () => showUploadImage(lightboxIndex + 1));
+  lightbox.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowLeft") showUploadImage(lightboxIndex - 1);
+    if (event.key === "ArrowRight") showUploadImage(lightboxIndex + 1);
+  });
+  lightbox.addEventListener("click", (event) => {
+    if (event.target === lightbox || event.target === $("lightbox-image")) lightbox.close();
+  });
+  lightbox.addEventListener("close", () => $("lightbox-image").removeAttribute("src"));
   $("search").addEventListener("input", () => {
     filters.query = $("search").value;
     clearTimeout(searchTimer);
@@ -3825,6 +3915,9 @@ function bindEvents() {
       "校验的是每个仓库后端固定 HEAD 上的完整元数据与图片文件，不包含还没发布的修改；不会自动获取远端更新，请先按需同步。",
     );
   });
+  if (desktop?.externalOpen) $("preview-open-external").textContent = "用默认程序打开";
+  $("preview-open-external").addEventListener("click", openOriginal);
+  $("preview-image").addEventListener("dblclick", openOriginal);
   $("preview-image").addEventListener("error", () => {
     $("preview-image").hidden = true;
     $("preview-image-error").hidden = false;
@@ -3852,14 +3945,9 @@ function bindEvents() {
   $("copy-url").addEventListener("click", () => copyDelivery(false));
   $("copy-markdown").addEventListener("click", () => copyDelivery(true));
   $("url-provider").addEventListener("change", () => {
-    // A URL generated for the previous provider must not linger as if it
-    // belonged to the newly selected one.
-    $("delivery-url").hidden = true;
-    $("delivery-url").value = "";
     clearError("edit-error");
-    const entry = currentKey ? viewForKey(currentKey) : null;
-    if (entry) $("delivery-note").textContent = deliveryNote(entry, $("url-provider").value);
     updateDeliveryControls();
+    void loadDeliveryURL();
   });
   $("cloudflare-sync").addEventListener("click", async () => {
     const entry = currentKey ? viewForKey(currentKey) : null;
@@ -3899,12 +3987,12 @@ function bindEvents() {
   $("upload-files").addEventListener("change", () => {
     // Appending keeps files pasted earlier; clearing value allows picking the
     // same file again after it has been removed.
-    setUploadFiles([...$("upload-files").files], true);
+    setUploadFiles([...$("upload-files").files]);
     $("upload-files").value = "";
   });
   $("upload-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!uploadFiles.length) return;
+    if (readingFiles || !uploadFiles.length) return;
     const value = await mutate(upload, "upload-error");
     if (value) {
       if (value.failed?.length) {
@@ -3930,13 +4018,14 @@ function bindEvents() {
     event.preventDefault();
     $("drop-zone").classList.remove("drag-over");
     const dialog = document.querySelector("dialog[open]");
-    if (dialog && dialog.id !== "upload-dialog") {
+    if (lightbox.open || (dialog && dialog.id !== "upload-dialog")) {
       toast("请先关闭当前对话框，再拖入图片。");
       return;
     }
     openUpload([...event.dataTransfer.files]);
   });
   document.addEventListener("paste", (event) => {
+    if (lightbox.open || readingFiles) return;
     const files = [...(event.clipboardData?.files || [])];
     const fromItems = [...(event.clipboardData?.items || [])]
       .filter((item) => item.kind === "file")
@@ -3952,25 +4041,24 @@ function bindEvents() {
         );
       return;
     }
-    if (!$("upload-dialog").open) {
-      openUpload(candidates.filter((file) => supportedClipboardType(file.type)));
-      return;
-    }
+    const images = candidates.filter((file) => supportedClipboardType(file.type));
+    if (!images.length) return;
     event.preventDefault();
-    void importFiles(candidates);
+    if ($("upload-dialog").open) setUploadFiles(images);
+    else openUpload(images);
   });
   document.addEventListener("keydown", (event) => {
     if (zoomKey(event)) return;
     const pasteRequest =
       (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v";
-    if (pasteRequest && $("upload-dialog").open && !busy && !clipboardBusy) {
+    if (pasteRequest && desktop?.clipboard && $("upload-dialog").open && !lightbox.open && !busy && !readingFiles) {
       const active = document.activeElement;
       const typing =
         ["INPUT", "TEXTAREA", "SELECT"].includes(active?.tagName) ||
         active?.isContentEditable;
       if (!typing) {
         event.preventDefault();
-        void pasteUpload();
+        void readUploadFiles();
         return;
       }
     }
@@ -4238,6 +4326,7 @@ try {
   $("display-save-status").textContent = "未能读取本机显示设置";
   toast("未能读取显示设置；暂用 100%，详情见「设置」。");
 }
+const desktop = await desktopBridge().catch(() => null);
 bindEvents();
 document.querySelector(".brand").href = `${viewPrefix}/`;
 try {

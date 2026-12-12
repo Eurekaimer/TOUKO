@@ -6,7 +6,7 @@
 
 把自己的图片存进自己的 Git 仓库。
 
-[![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.27.3%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/badge/license-MIT-9c5238)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-1b2a3d)](#安装)
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/touko)
@@ -46,7 +46,7 @@ touko version
 
 Windows 解压 `.zip` 后运行 `bin\touko-desktop.exe`，需要 WebView2 Runtime。macOS 把 `TOUKO.app` 拖进「应用程序」，首次打开若被 Gatekeeper 拦截，用右键「打开」放行。
 
-Linux 桌面需要 GTK3、WebKitGTK 4.1 和托盘宿主；图形化 GitHub 登录需要安装一次 [GitHub CLI](https://cli.github.com/)。CLI 和桌面都依赖 Git 2.46 或更高版本。
+从源码构建需要 Go 1.27.3+。Linux 桌面版（MyGo 1.0）需要 GTK 4.14+ 和 WebKitGTK 6.0；再次启动会激活已有窗口。托盘功能需要托盘宿主。图形化 GitHub 登录需要安装一次 [GitHub CLI](https://cli.github.com/)。CLI 和桌面都依赖 Git 2.46 或更高版本。
 
 从源码构建：
 
@@ -146,13 +146,15 @@ touko url <UUID> --provider cloudflare
 
 ## 边界
 
-单张图片上限 100 MB。WebP 转换只在结果更小时替换原图，GIF 和已有 WebP 保持原样。预览不是缩略图服务。本地仓库和私有 GitHub 默认不生成公开链接，私有仓库可以显式开启 Cloudflare 公开分发。Git 历史不会因为 `rm` 被删除。
+图库按需加载本机磁盘缓存的缩略图，详情显示原图。双击详情图片，桌面版用系统默认程序打开原图，浏览器版在新窗口打开。上传前可点击预览卡片查看大图。
+
+单张图片上限 100 MB。WebP 转换只在结果更小时替换原图，GIF 和已有 WebP 保持原样。本地仓库和私有 GitHub 默认不生成公开链接，私有仓库可以显式开启 Cloudflare 公开分发。Git 历史不会因为 `rm` 被删除。
 
 Linux/Wayland 已做界面验收。Windows 与 macOS 由发布流程构建并通过 CLI 冒烟测试，GUI、托盘和剪贴板仍待实机确认。
 
 ## 致谢
 
-名字来自《终将成为你》的七海灯子。字体 Monaspace Xenon、霞鹜文楷、Quicksand 和 Playfair Display 均为 SIL OFL。原生窗口由 [MyGo](https://github.com/egoist/mygo) 提供。
+名字来自《终将成为你》的七海灯子。字体 Monaspace Xenon、霞鹜文楷、Quicksand（字标）和 Kalam（首页标题）均为 SIL OFL。原生窗口由 [MyGo](https://github.com/egoist/mygo) 提供。
 
 ## License
 
