@@ -36,6 +36,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.loginAPI(w, r)
 		return
 	}
+	if path == "/api/sync" && r.Method == http.MethodPost && r.Header.Get("Accept") == "application/x-ndjson" {
+		s.streamSync(w, r)
+		return
+	}
 	method := "POST"
 	switch path {
 	case "/api/state", "/api/auth", "/api/repos", "/api/branches", "/api/workspaces", "/api/libraries", "/api/cloudflare/config":

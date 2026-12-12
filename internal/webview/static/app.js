@@ -849,10 +849,34 @@ async function api(path, body, prefix = viewPrefix) {
     toast("操作已完成，但无法写入本机失败日志；请检查工作区目录权限。");
   return data;
 }
+async function readSyncStream(response, onProgress) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("当前浏览器无法读取同步进度，请刷新后重试。");
+  const decoder = new TextDecoder();
+  let pending = "";
+  let result = null;
+  const consume = (line) => {
+    if (!line.trim()) return;
+    const event = JSON.parse(line);
+    if (event.type === "progress") onProgress(event.progress);
+    if (event.type === "result") result = event;
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    pending += decoder.decode(value, { stream: !done });
+    const lines = pending.split("\n");
+    pending = lines.pop();
+    for (const line of lines) consume(line);
+    if (done) break;
+  }
+  if (pending.trim()) consume(pending);
+  if (!result) throw new Error("同步连接中断，请刷新确认仓库状态后再重试。");
+  return result;
+}
 // apiMember talks to one owner workspace using that member's own mutation token.
-async function apiMember(member, path, body) {
+async function apiMember(member, path, body, onProgress) {
   const prefix = `/w/${member.id}`;
-  const options = { headers: { Accept: "application/json" } };
+  const options = { headers: { Accept: onProgress ? "application/x-ndjson" : "application/json" } };
   if (body !== undefined) {
     options.method = "POST";
     options.headers["Content-Type"] = "application/json";
@@ -866,17 +890,40 @@ async function apiMember(member, path, body) {
     throw networkError(error);
   }
   let data;
+  let status = response.status;
+  let logFailed = response.headers.get("X-Touko-Log-Error") === "1";
   try {
-    data = await response.json();
-  } catch {
-    throw new Error(
-      `成员 ${member.id.slice(0, 8)} 返回了无效响应（HTTP ${response.status}）。`,
-    );
+    if (onProgress && response.headers.get("Content-Type")?.includes("application/x-ndjson")) {
+      const result = await readSyncStream(response, onProgress);
+      data = result.data;
+      status = result.status;
+      logFailed = result.log_failed;
+    } else {
+      data = await response.json();
+    }
+  } catch (error) {
+    if (error instanceof SyntaxError)
+      throw new Error(`成员 ${member.id.slice(0, 8)} 返回了无效响应（HTTP ${response.status}）。`);
+    throw networkError(error);
   }
-  if (!response.ok) throw responseError(data, response.status, response.headers.get("X-Touko-Log-Error") === "1");
-  if (response.headers.get("X-Touko-Log-Error") === "1")
-    toast("操作已完成，但无法写入本机失败日志；请检查工作区目录权限。");
+  if (status < 200 || status >= 300) throw responseError(data, status, logFailed);
+  if (logFailed) toast("操作已完成，但无法写入本机失败日志；请检查工作区目录权限。");
   return data;
+}
+function beginRepositoryProgress() {
+  const node = $("repo-progress");
+  const started = Date.now();
+  const render = (message) => {
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    node.textContent = `已用 ${seconds} 秒 · ${message}\n后续：首次同步会下载本地副本并更新索引。\n预计剩余：暂时无法估算。`;
+  };
+  node.hidden = false;
+  render("正在验证仓库并保存连接。");
+  const timer = setInterval(() => render("正在验证仓库并保存连接。"), 1000);
+  return (ok) => {
+    clearInterval(timer);
+    render(ok ? "连接已保存。" : "连接未完成，请查看下方错误。");
+  };
 }
 function setBusy(value) {
   busy = value;
@@ -2968,6 +3015,7 @@ async function openRepository() {
   }
   updateRepositoryFields();
   clearError("repo-error");
+  $("repo-progress").hidden = true;
   closeNavigation();
   showDialog("repo-dialog");
   if ($("repo-type").value === "github") {
@@ -3418,7 +3466,7 @@ async function memberOperation(action, members, options = {}) {
       if (member.error && !member.location) throw new Error(member.error);
       if (options.skipUninitialized && !member.initialized)
         throw new Error("尚未初始化");
-      const value = await options.run(member);
+      const value = await options.run(member, options.onUpdate);
       results.push({ workspace: member.id, ok: true, message: options.describe?.(value) || "完成", value });
     } catch (error) {
       failed.push(member.id);
@@ -3445,14 +3493,67 @@ async function runMemberOperation(action, options = {}) {
   const started = Date.now();
   let current = members[0];
   let completed = 0;
+  let lastPhase = "";
+  let currentProgress = null;
+  let sample = null;
+  let finished = "";
+  const progressLog = [];
+  const labels = {
+    preparing: "检查同步状态",
+    recovering: "核对上次未完成的发布",
+    "local-copy": "准备本地 Git 仓库",
+    "network-attempt": "连接远程仓库",
+    retry: "30 秒没有数据，准备重新连接",
+    counting: "远程正在统计对象",
+    compressing: "远程正在压缩对象",
+    receiving: "正在接收 Git 对象",
+    resolving: "正在校验并解析对象",
+    checkout: "正在更新本地文件",
+    indexing: "正在读取仓库并更新索引",
+  };
+  const elapsed = () => Math.floor((Date.now() - started) / 1000);
+  const onUpdate = (update) => {
+    if (!update || !labels[update.phase]) return;
+    currentProgress = update;
+    const key = `${update.phase}:${update.attempt || ""}`;
+    if (key !== lastPhase) {
+      const attempt = update.attempt ? `（第 ${update.attempt}/${update.max_attempts} 次）` : "";
+      progressLog.push(`${elapsed()} 秒 · ${labels[update.phase]}${attempt}`);
+      if (progressLog.length > 12) progressLog.shift();
+      lastPhase = key;
+      sample = null;
+    }
+    if (update.total > 0 && update.current >= 0) {
+      const now = Date.now();
+      if (!sample || sample.total !== update.total || update.current < sample.first) {
+        sample = { total: update.total, first: update.current, firstAt: now, last: update.current, changedAt: now };
+      } else if (update.current > sample.last) {
+        sample.last = update.current;
+        sample.changedAt = now;
+      }
+    }
+    renderProgress();
+  };
   const renderProgress = () => {
-    const detail = action === "commit"
-      ? "正在等待仓库确认及已启用的 R2 镜像。"
-      : action === "cloudflare/sync"
-        ? "正在确认 Cloudflare R2 镜像。"
-        : "正在等待仓库操作完成。";
     const pendingCount = action === "commit" ? ` · ${view.changes.length} 项待发布修改` : "";
-    progress.textContent = `${memberName(current.id)} · 已处理 ${completed}/${members.length} 个仓库${pendingCount} · 已用 ${Math.floor((Date.now() - started) / 1000)} 秒。${detail}`;
+    const heading = `${memberName(current.id)} · 已处理 ${completed}/${members.length} 个仓库${pendingCount} · 已用 ${elapsed()} 秒`;
+    if (action !== "sync") {
+      const detail = action === "commit" ? "正在等待仓库确认及已启用的 R2 镜像。" : "正在等待仓库操作完成。";
+      progress.textContent = `${heading}。${detail}`;
+      return;
+    }
+    const phase = currentProgress?.phase || "preparing";
+    const count = currentProgress?.total ? ` ${currentProgress.current}/${currentProgress.total}` : "";
+    const now = Date.now();
+    let estimate = "该阶段剩余时间暂无法估算";
+    if (sample && sample.last > sample.first && now - sample.firstAt >= 3000 && now - sample.changedAt < 5000) {
+      const seconds = Math.ceil((sample.total - sample.last) * (now - sample.firstAt) / (sample.last - sample.first) / 1000);
+      estimate = `该阶段预计剩余约 ${seconds} 秒（按已处理对象估算）`;
+    }
+    const next = phase === "indexing" ? "等待索引和同步完成"
+      : current.location?.backend === "github" ? "更新本地副本、读取仓库并更新索引"
+        : "读取本地仓库并更新索引";
+    progress.textContent = `${heading}。\n${finished || `当前：${labels[phase] || "等待同步"}${count} · ${estimate}。`}\n${finished ? "" : `后续：${next}；总剩余时间未知。\n`}操作日志：\n${progressLog.join("\n") || "等待仓库操作开始。"}`;
   };
   progress.hidden = false;
   renderProgress();
@@ -3461,15 +3562,19 @@ async function runMemberOperation(action, options = {}) {
   try {
     value = await memberOperation(action, members, {
       ...options,
+      onUpdate,
       progress: (member, count) => {
         current = member;
         completed = count;
+        lastPhase = "";
+        currentProgress = null;
+        sample = null;
         renderProgress();
       },
     });
   } finally {
     clearInterval(timer);
-    progress.hidden = true;
+    if (action !== "sync") progress.hidden = true;
     progressParent.insertBefore(progress, progressNext);
     try {
       await refreshState();
@@ -3479,6 +3584,12 @@ async function runMemberOperation(action, options = {}) {
     setBusy(false);
   }
   if (!value) return null;
+  if (action === "sync") {
+    completed = members.length;
+    finished = value.failed.length ? "同步未完成，请查看失败原因。" : "同步完成。";
+    progressLog.push(`${elapsed()} 秒 · ${finished}`);
+    renderProgress();
+  }
   if (value.failed.length) {
     const details = value.results.filter((row) => !row.ok)
       .map((row) => `${memberName(row.workspace)}：${row.error || "操作失败"}`).join("\n");
@@ -3652,7 +3763,7 @@ function bindEvents() {
   });
   $("sync").addEventListener("click", () =>
     runMemberOperation("sync", {
-      run: (member) => apiMember(member, "sync", {}),
+      run: (member, onProgress) => apiMember(member, "sync", {}, onProgress),
       success: "已同步全部成员",
       describe: (value) => `HEAD ${String(value.head || "").slice(0, 8) || "已更新"}`,
     }),
@@ -3924,12 +4035,14 @@ function bindEvents() {
     const message = $("commit-message").value.trim();
     const value = await runMemberOperation(action, {
       members,
-      run: (member) =>
+      run: (member, onProgress) =>
         action === "commit"
           ? apiMember(member, "commit", { message })
           : action === "cloudflare/sync"
             ? apiMember(member, "cloudflare/sync", { dry_run: false })
-            : apiMember(member, action, {}),
+            : action === "sync"
+              ? apiMember(member, action, {}, onProgress)
+              : apiMember(member, action, {}),
     });
     if (value && !value.failed.length) {
       operationRetry = null;
@@ -4006,21 +4119,28 @@ function bindEvents() {
       }
       clearError("repo-error");
       setBusy(true);
+      const finishProgress = beginRepositoryProgress();
+      let saved = false;
       try {
         const value =
           mode === "library"
             ? await apiRoot("libraries", { name, repositories: repositoriesChosen })
             : await api("members", { repositories: repositoriesChosen }, `/l/${view.library?.id}`);
+        saved = true;
         if (mode === "library") {
           window.location.assign(value.url);
           return;
         }
+        finishProgress(true);
         await refreshState();
         $("repo-dialog").close();
         toast(`已连接 ${value.added?.length || 0} 个新成员`);
         setBusy(false);
       } catch (error) {
-        showError("repo-error", error);
+        finishProgress(saved);
+        showError("repo-error", saved
+          ? new Error(`连接已保存，但无法打开或刷新；请刷新确认状态后继续。\n${error.message}`)
+          : error);
         setBusy(false);
       }
       return;
@@ -4041,11 +4161,17 @@ function bindEvents() {
           };
     clearError("repo-error");
     setBusy(true);
+    const finishProgress = beginRepositoryProgress();
+    let saved = false;
     try {
       const value = await apiRoot("repo", input);
+      saved = true;
       window.location.assign(value.url);
     } catch (error) {
-      showError("repo-error", error);
+      finishProgress(saved);
+      showError("repo-error", saved
+        ? new Error(`连接已保存，但无法打开或刷新；请刷新确认状态后继续。\n${error.message}`)
+        : error);
       setBusy(false);
     }
   });

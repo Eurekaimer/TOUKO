@@ -169,13 +169,20 @@ func (s *Server) commitReader(ctx context.Context) (repository.Git, error) {
 }
 
 func (s *Server) syncRepository(ctx context.Context) (app.SyncResult, error) {
+	localgit.ReportProgress(ctx, localgit.Progress{Phase: "preparing"})
 	return s.service.SyncWith(ctx, func(ctx context.Context, recovering bool) (repository.Git, error) {
 		if recovering {
+			localgit.ReportProgress(ctx, localgit.Progress{Phase: "recovering"})
 			return s.backend(ctx)
 		}
+		localgit.ReportProgress(ctx, localgit.Progress{Phase: "local-copy"})
 		if err := s.updateClone(ctx); err != nil {
 			return nil, err
 		}
-		return s.reader(ctx)
+		reader, err := s.reader(ctx)
+		if err == nil {
+			localgit.ReportProgress(ctx, localgit.Progress{Phase: "indexing"})
+		}
+		return reader, err
 	})
 }

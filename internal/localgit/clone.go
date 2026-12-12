@@ -51,16 +51,20 @@ func Clone(ctx context.Context, remote, dir, branch, token string) error {
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		return err
 	}
+	ctx, err = withNetworkProxy(ctx, remote)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(absolute, 0o700); err != nil {
 		return err
 	}
-	args := []string{"clone", "--depth", "1", "--no-tags", "--branch", branch, "--single-branch"}
+	args := []string{"clone", "--progress", "--depth", "1", "--no-tags", "--branch", branch, "--single-branch"}
 	if token != "" {
 		args = append(args, "--config", "credential.helper="+credentialHelper)
 	}
 	// `--` ends option parsing so a remote is never taken for a flag.
 	args = append(args, "--", remote, absolute)
-	stderr, err := runCredentialed(ctx, absolute, token, args...)
+	stderr, err := runNetwork(ctx, absolute, token, true, networkIdleSeconds, networkAttempts, args...)
 	if err != nil {
 		return fmt.Errorf("git clone: %w: %s", err, redact(stderr, token))
 	}
@@ -110,16 +114,23 @@ func Update(ctx context.Context, dir, branch, token string) error {
 	if err := validateBranch(branch); err != nil {
 		return err
 	}
-	fetch := []string{"fetch", "--no-tags", "origin", "+refs/heads/" + branch + ":refs/remotes/origin/" + branch}
+	if remote, remoteErr := runGit(ctx, absolute, nil, "remote", "get-url", "origin"); remoteErr == nil {
+		ctx, err = withNetworkProxy(ctx, strings.TrimSpace(string(remote)))
+		if err != nil {
+			return err
+		}
+	}
+	fetch := []string{"fetch", "--progress", "--no-tags", "origin", "+refs/heads/" + branch + ":refs/remotes/origin/" + branch}
 	if token != "" {
 		fetch = append([]string{"-c", "credential.helper=" + credentialHelper}, fetch...)
 	}
-	stderr, err := runCredentialed(ctx, absolute, token, fetch...)
+	stderr, err := runNetwork(ctx, absolute, token, false, networkIdleSeconds, networkAttempts, fetch...)
 	if err != nil {
 		return fmt.Errorf("git fetch: %w: %s", err, redact(stderr, token))
 	}
 	// --hard makes the tree match the remote exactly; the later clean removes the
 	// files the remote deleted. Both are confined to this TOUKO-managed clone.
+	ReportProgress(ctx, Progress{Phase: "checkout"})
 	if _, err := runGit(ctx, absolute, nil, "reset", "--hard", "refs/remotes/origin/"+branch); err != nil {
 		return err
 	}
@@ -198,14 +209,30 @@ func runCredentialedOutput(ctx context.Context, dir, token string, stdout io.Wri
 	}
 	stderr := &errorOutput{}
 	cmd.Stderr = stderr
+	var progress *gitProgressWriter
+	if _, network := ctx.Value(networkKey{}).(bool); network {
+		cmd.Env = append(cmd.Env, "LC_ALL=C")
+		progress = &gitProgressWriter{ctx: ctx}
+		cmd.Stderr = io.MultiWriter(stderr, progress)
+	}
+	if proxy, ok := ctx.Value(proxyKey{}).(networkProxy); ok {
+		cmd.Env = append(cmd.Env, proxy.variable+"="+proxy.value)
+	}
 	err := cmd.Run()
 	if cmd.ExtraFiles != nil {
 		_ = cmd.ExtraFiles[0].Close()
 	}
-	if err != nil && ctx.Err() != nil {
-		return stderr.String(), ctx.Err()
+	if progress != nil && len(progress.line) > 0 && !progress.overflow {
+		progress.reportLine()
 	}
-	return stderr.String(), err
+	text := stderr.String()
+	if progress != nil && progress.timedOut && !strings.Contains(text, "Operation too slow") {
+		text += "\nOperation too slow"
+	}
+	if err != nil && ctx.Err() != nil {
+		return text, ctx.Err()
+	}
+	return text, err
 }
 
 // redact removes a token from text bound for the user.
