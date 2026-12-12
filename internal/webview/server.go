@@ -22,6 +22,7 @@ import (
 	"github.com/Eurekaimer/TOUKO/internal/app"
 	"github.com/Eurekaimer/TOUKO/internal/domain"
 	"github.com/Eurekaimer/TOUKO/internal/github"
+	"github.com/Eurekaimer/TOUKO/internal/localgit"
 	"github.com/Eurekaimer/TOUKO/internal/repository"
 )
 
@@ -46,10 +47,13 @@ type Server struct {
 	thumbCache   imageCache
 	openCache    imageCache
 	logMu        sync.Mutex
-	cacheMu      sync.Mutex
-	cachedTree   repository.TreeID
-	cachedBlobs  map[string]repository.GitEntry
-	legacyImages legacyImageCache
+	cacheMu           sync.Mutex
+	cachedTree        repository.TreeID
+	cachedBlobs       map[string]repository.GitEntry
+	cachedLocalDir    string
+	cachedLocalBranch string
+	cachedLocalRepo   *localgit.Repository
+	legacyImages      legacyImageCache
 	hashes       hashScan
 	// clone holds the working copy's one-time-per-process state; its own mutex
 	// keeps concurrent previews from starting competing clones.

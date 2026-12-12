@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/Eurekaimer/TOUKO/internal/domain"
@@ -43,9 +45,13 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, selector string
 	if source != nil {
 		defer source.Close()
 	}
+	cacheControl := "private, no-cache"
+	if wantThumb && !snap.staged && (strings.HasPrefix(snap.tag, `"git-`) || strings.HasPrefix(snap.tag, `"sha256-`)) {
+		cacheControl = "private, max-age=86400"
+	}
 	if matchesETag(ifNoneMatch, snap.tag) {
 		w.Header().Set("ETag", snap.tag)
-		w.Header().Set("Cache-Control", "private, no-cache")
+		w.Header().Set("Cache-Control", cacheControl)
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -60,7 +66,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, selector string
 		}
 	}
 	w.Header().Set("ETag", snap.tag)
-	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("Cache-Control", cacheControl)
 	object := snap.asset.Object
 	w.Header().Set("Content-Type", object.MIME)
 	w.Header().Set("Content-Length", strconv.FormatInt(object.Size, 10))
@@ -80,6 +86,11 @@ func (s *Server) openCommittedImage(ctx context.Context, st index.State, asset *
 		return nil, err
 	}
 	if location.Backend == "github" {
+		if dir, dirErr := s.service.CloneDir(); dirErr == nil {
+			if source, ok, _ := localImage(dir, asset); ok {
+				return source, nil
+			}
+		}
 		local, dir, localErr := s.localPreviewRepo(ctx, location)
 		if localErr == nil {
 			source, openErr := s.openLocalCommitted(ctx, local, dir, st, asset)
@@ -112,7 +123,24 @@ func (s *Server) localPreviewRepo(ctx context.Context, location repository.Locat
 			return nil, "", err
 		}
 	}
+	s.cacheMu.Lock()
+	cached := s.cachedLocalRepo
+	hit := cached != nil && s.cachedLocalDir == dir && s.cachedLocalBranch == location.Branch
+	s.cacheMu.Unlock()
+	if hit {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return cached, dir, nil
+		}
+		if _, err := os.Stat(filepath.Join(dir, "HEAD")); err == nil {
+			return cached, dir, nil
+		}
+	}
 	local, err := localgit.Open(ctx, dir, location.Branch)
+	if err == nil {
+		s.cacheMu.Lock()
+		s.cachedLocalDir, s.cachedLocalBranch, s.cachedLocalRepo = dir, location.Branch, local
+		s.cacheMu.Unlock()
+	}
 	return local, dir, err
 }
 
@@ -123,8 +151,10 @@ func (s *Server) openLocalCommitted(ctx context.Context, local *localgit.Reposit
 		return source, nil
 	}
 	blob, err := s.indexedImageBlob(ctx, local, st, asset)
-	if err == nil && local.HasObject(ctx, string(blob)) {
-		return local.OpenBlob(ctx, blob)
+	if err == nil {
+		if source, openErr := local.OpenBlob(ctx, blob); openErr == nil {
+			return source, nil
+		}
 	}
 	// Old indexes lack blob IDs; if the clone is behind, match an asset
 	// recorded with the same digest in its immutable local snapshot.
