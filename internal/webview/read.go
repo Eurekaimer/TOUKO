@@ -134,9 +134,8 @@ func (r *remoteCapacityReader) Head(ctx context.Context) (domain.RepositoryHead,
 	return localgit.RemoteHead(remoteCtx, r.dir, r.remote, r.branch, r.token)
 }
 
-// commitReader adds authoritative GitHub writes and HEAD checks to the local
-// objects the checkout already holds, so a commit does not re-download every
-// metadata blob on each publication.
+// commitReader keeps GitHub authoritative for HEAD and ancestry even when
+// publishing from the managed checkout.
 func (s *Server) commitReader(ctx context.Context) (repository.Git, error) {
 	api, err := s.backend(ctx)
 	if err != nil {
@@ -162,10 +161,18 @@ func (s *Server) commitReader(ctx context.Context) (repository.Git, error) {
 		return nil, err
 	}
 	local := localgit.IndexedObjects(ctx, dir, location.RemoteURL(), location.Branch, st.Head, token)
+	return githubCommitGit(ctx, api, local, location, dir, token, st.Head, st.Publication != nil), nil
+}
+
+func githubCommitGit(ctx context.Context, api repository.Git, local *localgit.Repository, location repository.Location, dir, token string, head domain.RepositoryHead, recovering bool) repository.Git {
 	if local == nil {
-		return api, nil
+		return api
 	}
-	return localgit.NewLocalFirst(api, local), nil
+	// An interrupted publication's candidate need not exist in this checkout.
+	if !recovering && head != "" && local.HasObject(ctx, string(head)) {
+		return localgit.NewPushGit(api, local, dir, location.RemoteURL(), location.Branch, token)
+	}
+	return localgit.NewLocalFirst(api, local)
 }
 
 func (s *Server) syncRepository(ctx context.Context) (app.SyncResult, error) {
