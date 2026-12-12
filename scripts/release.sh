@@ -256,7 +256,7 @@ if [[ $goos == darwin ]]; then
 fi
 
 cp LICENSE "$bundle/share/licenses/touko/LICENSE"
-cp README.md README_en.md "$bundle/share/doc/touko/"
+cp README.md README_zh.md "$bundle/share/doc/touko/"
 cp docs/*.md "$bundle/share/doc/touko/docs/"
 # Keep README and documentation image links valid in the extracted bundle.
 cp -R docs/images "$bundle/share/doc/touko/docs/"

@@ -13,7 +13,7 @@ go build -o /tmp/touko-web ./cmd/touko
 
 `serve` 默认自动打开浏览器；不想自动打开时使用 `/tmp/touko-web --state-dir "$HOME/.local/share/touko-web-demo" serve --port 7788 --no-open`。若自动打开失败，终端会提示手动访问，服务仍然可用。访问终端打印的 `http://127.0.0.1:7788`；端口占用时换 `--port 7789`，`--port 0` 自动选择可用端口，以打印结果为准。使用打印的127.0.0.1地址，不改成localhost/局域网IP。Ctrl+C 停止服务；state-dir 保留，下次相同命令继续。
 
-不需要 npm、Node、外部字体服务或数据库进程。HTML/CSS/JS、字体和 favicon 都嵌入 Go binary。拉丁字母与数字使用自托管的 Monaspace Xenon，中文使用 LXGW 文楷，左上角字标使用子集化的圆几何字体。
+不需要 npm、Node、外部字体服务或数据库进程。HTML/CSS/JS、字体和 favicon 都嵌入 Go binary（桌面端 `touko-desktop` 与浏览器 `touko serve` 共享同一套内嵌资源与字体）。首页标题使用自托管的 Kalam，拉丁字母与数字使用 Monaspace Xenon，中文使用 LXGW 文楷，左上角字标使用子集化的 Quicksand。
 
 ### 先用离线 demo 体验
 

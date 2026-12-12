@@ -225,7 +225,48 @@ The script writes `benchmark-cli.svg` and, when RSS inputs are supplied,
 inventing a point, and the memory chart uses the per-process RSS values directly.
 Keep the source JSON with any published chart.
 
-### Observed local CLI/HTTP baseline
+### Observed `v0.3.0` acceleration and local CLI/HTTP baseline (`463e4ce` vs `3ae909e`)
+
+Measured on one machine (`13th Gen Intel Core i5-13500H`, 16 logical CPUs, 16 GB RAM, Linux `7.3.8-1-cachyos`, `go1.27.4`, `git 2.56.1`, Python `3.14.10`; clean tree `463e4ce` vs pre-v0.3.0 baseline `3ae909e`, medians of 3 independent runs unless noted). Values are descriptive of this machine and corpus, not hard thresholds.
+
+#### 1. Local CLI/HTTP baseline (`scripts/benchmark.py`, batch 10)
+
+`docs/images/benchmark-cli.svg` is rendered directly from the `v0.3.0` (`463e4ce`) `benchmark.json` below.
+
+| Assets | Build | startup_state | http_state | image_bytes (20 GETs) | find | reindex | batch_add (10) | commit (10) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | `3ae909e` | 5.3 ms | 0.7 ms | n/a | 5.7 ms | 12.4 ms | 6.0 ms | 43.4 ms |
+| 0 | **`v0.3.0`** | 5.9 ms | 0.7 ms | n/a | 5.4 ms | 12.6 ms | 6.3 ms | **24.5 ms** |
+| 100 | `3ae909e` | 7.9 ms | 2.2 ms | 4.6 ms | 8.3 ms | 141.8 ms | 8.7 ms | 71.9 ms |
+| 100 | **`v0.3.0`** | 7.4 ms | 2.2 ms | 4.9 ms | 7.5 ms | 143.8 ms | 9.4 ms | **51.2 ms** |
+| 1000 | `3ae909e` | 18.4 ms | 12.4 ms | 13.9 ms | 17.2 ms | 1,264.7 ms | 26.3 ms | 277.4 ms |
+| 1000 | **`v0.3.0`** | 18.6 ms | 12.2 ms | 14.4 ms | 19.7 ms | 1,256.1 ms | 31.3 ms | **266.4 ms** |
+
+#### 2. WebP + SHA-256 staging reuse and parallel batch ingest (loopback Webview)
+
+Measured through real `touko serve` HTTP endpoints (`POST /api/webp/estimate` → `POST /api/upload`, `convert_webp=true`, `webp_quality=82`, `compute_hash=true`) on deterministic `1920×1080` ~6.4 MB PNGs (medians of 3 independent runs):
+
+| Scenario | Pre-v0.3.0 (`3ae909e`) | `v0.3.0` (`463e4ce`) | Speedup |
+| --- | ---: | ---: | ---: |
+| 1-image `/api/upload` after `/api/webp/estimate` | 106.5 ms | **10.4 ms** | **10.2×** |
+| 10-image batch `/api/upload` after `/api/webp/estimate` | 1,043.7 ms | **90.5 ms** | **11.5×** |
+| 10-image cold `/api/upload` (no prior estimate, parallel ingest) | 1,063.1 ms | **416.6 ms** | **2.55×** |
+
+In-process microbenchmark (`go test -bench=BenchmarkWebPEstimateHit -benchmem ./internal/webview/...`): **`32,012 ns/op` (`32.0 µs/op`)**, `47,047 B/op`, `77 allocs/op` on cache hit.
+
+#### 3. 10-image publish with 100 ms injected latency per remote call
+
+Using the same 100 ms-per-call injected-latency methodology as the historical remote-path fixture below (Go `internal/app` test fixture over real bare Git + `fakeMirror`, 10 staged images per commit, medians of 3 runs):
+
+| Publish path (10 images, 100 ms / remote HTTP call) | Pre-v0.3.0 (`3ae909e`) | `v0.3.0` (`463e4ce`) | Speedup |
+| --- | ---: | ---: | ---: |
+| Time to usable Cloudflare R2 public URL | 3,555.9 ms | **201.8 ms** *(R2-first 8-way `PutObject(If-None-Match: *)`)* | **17.6×** |
+| GitHub REST API commit only | 2,652.8 ms | **922.8 ms** *(8-worker parallel blob pool)* | **2.87×** |
+| GitHub REST API + R2 full sync (CLI `commit`) | 3,555.9 ms | **1,825.3 ms** *(parallel blobs + conditional PUT)* | **1.95×** |
+
+In addition, when a managed local clone is ready, `v0.3.0` archives GitHub changes with a single fast-forward `git push` packfile (`pack.compression=1`, `pack.window=0`) instead of `N + 3` GitHub REST API round-trips. In operational checks on the same release line, Linux MyGo tray shutdown measured **`~28 ms`** (D-Bus smoke) and the 5-platform GitHub Actions Release workflow dropped from **`7m 37s`** (`v0.2.0`) to **`2m 15s`** (`v0.3.0`, Run `48970886258`).
+
+### Historical observed local CLI/HTTP baseline (pre-v0.3.0)
 
 One machine only: Intel 20-logical-CPU host, 32 GB RAM, Linux 7.2.9, Go 1.27.1,
 Git 2.56.0, Python 3.14.7, local Git backend, 3 repetitions, batch 10. Values are
