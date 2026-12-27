@@ -105,7 +105,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Build CLI and desktop bundle
+      - name: Build CLI, browser and desktop bundle
         run: bash scripts/release.sh "$RELEASE_VERSION" "$SOURCE_COMMIT"
       - name: Smoke native release binaries and checksum
         run: |

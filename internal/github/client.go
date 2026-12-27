@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Eurekaimer/TOUKO/internal/domain"
@@ -60,9 +61,31 @@ type Repository struct {
 
 var _ repository.Git = (*Repository)(nil)
 
+// sharedTransport mirrors the R2 client pool: a commit issues several blob
+// requests at once, so keeping more than the default two idle connections per
+// host avoids reopening transports between upload waves.
+var originalTransport = http.DefaultTransport
+var sharedTransport = sync.OnceValue(func() *http.Transport {
+	t := originalTransport.(*http.Transport).Clone()
+	t.ForceAttemptHTTP2 = true
+	t.MaxIdleConns = 64
+	t.MaxIdleConnsPerHost = 32
+	t.MaxConnsPerHost = 32
+	t.IdleConnTimeout = 90 * time.Second
+	t.WriteBufferSize = 128 << 10
+	t.ReadBufferSize = 64 << 10
+	return t
+})
+
 // New uses only the production GitHub API endpoint and a finite timeout.
 func New(location repository.Location, token string) (*Repository, error) {
-	return NewWithClient(location, token, "https://api.github.com", &http.Client{Timeout: requestTimeout})
+	client := &http.Client{Timeout: requestTimeout}
+	// Preserve the caller's network policy when the process replaces the
+	// standard transport; only tune the stock connection pool.
+	if t, ok := http.DefaultTransport.(*http.Transport); ok && t == originalTransport {
+		client.Transport = sharedTransport()
+	}
+	return NewWithClient(location, token, "https://api.github.com", client)
 }
 
 // NewWithClient permits an injected API endpoint and transport for HTTP tests.

@@ -159,6 +159,11 @@ func (r *Repository) IsAncestor(ctx context.Context, ancestor, head domain.Repos
 	}
 }
 
+var copyBufPool = sync.Pool{New: func() any {
+	buf := make([]byte, 32<<10)
+	return &buf
+}}
+
 // CreateBlob streams JSON/base64 through a bounded pipe. Closing the read side
 // on every return unblocks the encoder when a server rejects an upload early.
 func (r *Repository) CreateBlob(ctx context.Context, source io.Reader, size int64) (repository.BlobID, error) {
@@ -201,7 +206,13 @@ func (r *Repository) CreateBlob(ctx context.Context, source io.Reader, size int6
 		_, err := io.WriteString(writer, prefix)
 		encoder := base64.NewEncoder(base64.StdEncoding, writer)
 		if err == nil {
-			_, err = io.CopyN(encoder, source, size)
+			buf := copyBufPool.Get().(*[]byte)
+			var copied int64
+			copied, err = io.CopyBuffer(encoder, io.LimitReader(source, size), *buf)
+			copyBufPool.Put(buf)
+			if err == nil && copied != size {
+				err = io.EOF
+			}
 		}
 		if err == nil {
 			var extra [1]byte

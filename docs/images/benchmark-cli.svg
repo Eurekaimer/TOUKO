@@ -18,31 +18,31 @@
 <text x='247.5' y='413' text-anchor='middle' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='11' fill='#6b6257'>100</text>
 <text x='365.8' y='413' text-anchor='middle' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='11' fill='#6b6257'>1000</text>
 <text x='247.5' y='433' text-anchor='middle' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='11' fill='#6b6257'>committed assets</text>
-<polyline fill='none' stroke='#1b2a3d' stroke-width='2' points='129.2,304.2 247.5,297.1 365.8,268.9'/>
-<circle cx='129.2' cy='304.2' r='3.5' fill='#1b2a3d'/>
-<circle cx='247.5' cy='297.1' r='3.5' fill='#1b2a3d'/>
-<circle cx='365.8' cy='268.9' r='3.5' fill='#1b2a3d'/>
-<text x='372.8' y='261.9' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#1b2a3d'>18.6 ms</text>
+<polyline fill='none' stroke='#1b2a3d' stroke-width='2' points='129.2,305.7 247.5,296.8 365.8,271.3'/>
+<circle cx='129.2' cy='305.7' r='3.5' fill='#1b2a3d'/>
+<circle cx='247.5' cy='296.8' r='3.5' fill='#1b2a3d'/>
+<circle cx='365.8' cy='271.3' r='3.5' fill='#1b2a3d'/>
+<text x='372.8' y='264.3' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#1b2a3d'>17.3 ms</text>
 <rect x='70.0' y='65' width='9' height='9' fill='#1b2a3d'/>
 <text x='84.0' y='73' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#6b6257'>startup_state</text>
-<polyline fill='none' stroke='#c2563a' stroke-width='2' points='129.2,368.1 247.5,334.6 365.8,281.8'/>
-<circle cx='129.2' cy='368.1' r='3.5' fill='#c2563a'/>
-<circle cx='247.5' cy='334.6' r='3.5' fill='#c2563a'/>
-<circle cx='365.8' cy='281.8' r='3.5' fill='#c2563a'/>
-<text x='372.8' y='274.8' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#c2563a'>12.2 ms</text>
+<polyline fill='none' stroke='#c2563a' stroke-width='2' points='129.2,366.3 247.5,329.4 365.8,288.5'/>
+<circle cx='129.2' cy='366.3' r='3.5' fill='#c2563a'/>
+<circle cx='247.5' cy='329.4' r='3.5' fill='#c2563a'/>
+<circle cx='365.8' cy='288.5' r='3.5' fill='#c2563a'/>
+<text x='372.8' y='281.5' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#c2563a'>9.8 ms</text>
 <rect x='158.8' y='65' width='9' height='9' fill='#c2563a'/>
 <text x='172.8' y='73' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#6b6257'>http_state</text>
-<polyline fill='none' stroke='#3e7c59' stroke-width='2' points='247.5,309.5 365.8,276.7'/>
-<circle cx='247.5' cy='309.5' r='3.5' fill='#3e7c59'/>
-<circle cx='365.8' cy='276.7' r='3.5' fill='#3e7c59'/>
-<text x='372.8' y='269.7' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#3e7c59'>14.4 ms</text>
+<polyline fill='none' stroke='#3e7c59' stroke-width='2' points='247.5,324.2 365.8,320.7'/>
+<circle cx='247.5' cy='324.2' r='3.5' fill='#3e7c59'/>
+<circle cx='365.8' cy='320.7' r='3.5' fill='#3e7c59'/>
+<text x='372.8' y='313.7' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#3e7c59'>3.4 ms</text>
 <rect x='247.5' y='65' width='9' height='9' fill='#3e7c59'/>
 <text x='261.5' y='73' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#6b6257'>image_bytes</text>
-<polyline fill='none' stroke='#8a6a3b' stroke-width='2' points='129.2,306.9 247.5,296.7 365.8,267.3'/>
-<circle cx='129.2' cy='306.9' r='3.5' fill='#8a6a3b'/>
-<circle cx='247.5' cy='296.7' r='3.5' fill='#8a6a3b'/>
-<circle cx='365.8' cy='267.3' r='3.5' fill='#8a6a3b'/>
-<text x='372.8' y='260.3' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#8a6a3b'>19.7 ms</text>
+<polyline fill='none' stroke='#8a6a3b' stroke-width='2' points='129.2,309.2 247.5,300.1 365.8,275.2'/>
+<circle cx='129.2' cy='309.2' r='3.5' fill='#8a6a3b'/>
+<circle cx='247.5' cy='300.1' r='3.5' fill='#8a6a3b'/>
+<circle cx='365.8' cy='275.2' r='3.5' fill='#8a6a3b'/>
+<text x='372.8' y='268.2' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#8a6a3b'>15.2 ms</text>
 <rect x='336.2' y='65' width='9' height='9' fill='#8a6a3b'/>
 <text x='350.2' y='73' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#6b6257'>find</text>
 <text x='25' y='250.0' transform='rotate(-90 25 250.0)' text-anchor='middle' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='11' fill='#6b6257'>median milliseconds (log scale)</text>
@@ -60,25 +60,25 @@
 <text x='657.5' y='413' text-anchor='middle' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='11' fill='#6b6257'>100</text>
 <text x='775.8' y='413' text-anchor='middle' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='11' fill='#6b6257'>1000</text>
 <text x='657.5' y='433' text-anchor='middle' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='11' fill='#6b6257'>committed assets</text>
-<polyline fill='none' stroke='#1b2a3d' stroke-width='2' points='539.2,330.4 657.5,316.7 775.8,274.6'/>
-<circle cx='539.2' cy='330.4' r='3.5' fill='#1b2a3d'/>
-<circle cx='657.5' cy='316.7' r='3.5' fill='#1b2a3d'/>
-<circle cx='775.8' cy='274.6' r='3.5' fill='#1b2a3d'/>
-<text x='782.8' y='267.6' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#1b2a3d'>31.3 ms</text>
+<polyline fill='none' stroke='#1b2a3d' stroke-width='2' points='539.2,331.4 657.5,327.9 775.8,304.1'/>
+<circle cx='539.2' cy='331.4' r='3.5' fill='#1b2a3d'/>
+<circle cx='657.5' cy='327.9' r='3.5' fill='#1b2a3d'/>
+<circle cx='775.8' cy='304.1' r='3.5' fill='#1b2a3d'/>
+<text x='782.8' y='297.1' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#1b2a3d'>13.4 ms</text>
 <rect x='480.0' y='65' width='9' height='9' fill='#1b2a3d'/>
 <text x='494.0' y='73' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#6b6257'>batch_add</text>
-<polyline fill='none' stroke='#c2563a' stroke-width='2' points='539.2,306.5 657.5,221.3 775.8,145.5'/>
-<circle cx='539.2' cy='306.5' r='3.5' fill='#c2563a'/>
-<circle cx='657.5' cy='221.3' r='3.5' fill='#c2563a'/>
-<circle cx='775.8' cy='145.5' r='3.5' fill='#c2563a'/>
-<text x='782.8' y='138.5' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#c2563a'>1,256.1 ms</text>
+<polyline fill='none' stroke='#c2563a' stroke-width='2' points='539.2,308.4 657.5,290.0 775.8,254.0'/>
+<circle cx='539.2' cy='308.4' r='3.5' fill='#c2563a'/>
+<circle cx='657.5' cy='290.0' r='3.5' fill='#c2563a'/>
+<circle cx='775.8' cy='254.0' r='3.5' fill='#c2563a'/>
+<text x='782.8' y='247.0' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#c2563a'>56.4 ms</text>
 <rect x='598.3' y='65' width='9' height='9' fill='#c2563a'/>
 <text x='612.3' y='73' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#6b6257'>reindex</text>
-<polyline fill='none' stroke='#3e7c59' stroke-width='2' points='539.2,283.2 657.5,257.4 775.8,199.7'/>
-<circle cx='539.2' cy='283.2' r='3.5' fill='#3e7c59'/>
-<circle cx='657.5' cy='257.4' r='3.5' fill='#3e7c59'/>
-<circle cx='775.8' cy='199.7' r='3.5' fill='#3e7c59'/>
-<text x='782.8' y='192.7' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#3e7c59'>266.4 ms</text>
+<polyline fill='none' stroke='#3e7c59' stroke-width='2' points='539.2,270.7 657.5,267.5 775.8,241.9'/>
+<circle cx='539.2' cy='270.7' r='3.5' fill='#3e7c59'/>
+<circle cx='657.5' cy='267.5' r='3.5' fill='#3e7c59'/>
+<circle cx='775.8' cy='241.9' r='3.5' fill='#3e7c59'/>
+<text x='782.8' y='234.9' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#3e7c59'>79.7 ms</text>
 <rect x='716.7' y='65' width='9' height='9' fill='#3e7c59'/>
 <text x='730.7' y='73' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='10' fill='#6b6257'>commit</text>
 <text x='435.0' y='250.0' transform='rotate(-90 435.0 250.0)' text-anchor='middle' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-size='11' fill='#6b6257'>median milliseconds (log scale)</text>

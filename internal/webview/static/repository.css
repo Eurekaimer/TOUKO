@@ -1,0 +1,274 @@
+/* Repository */
+.repo-dialog {
+  width: min(580px, calc(var(--viewport-width) - 40px));
+  border-radius: 0;
+}
+.repo-dialog .dialog-body {
+  padding: 18px;
+}
+.repo-dialog .dialog-footer {
+  padding: 12px 18px;
+  background: var(--page);
+}
+.repo-dialog select,
+.repo-dialog input:not([type="file"]):not([type="checkbox"]),
+.repo-dialog textarea,
+.repo-dialog .button,
+.repo-dialog .workspace-link,
+.repo-dialog .repo-auth,
+.repo-dialog .repo-advanced {
+  border-radius: 0;
+}
+.repo-auth {
+  margin: var(--space-4) 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+}
+.repo-auth-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.repo-auth-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.repo-auth-head #auth-status {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-read);
+}
+.help-tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+  user-select: none;
+  vertical-align: -2px;
+}
+.help-tip:hover,
+.help-tip:focus-visible {
+  color: var(--ink);
+  border-color: var(--ink);
+  outline: none;
+}
+.label-with-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.repo-advanced {
+  margin: var(--space-4) 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+.repo-advanced > summary,
+.workspace-picker > summary {
+  min-height: 32px;
+  color: var(--ink-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+.repo-advanced[open] > summary {
+  margin-bottom: var(--space-3);
+}
+.workspace-picker[open] > summary {
+  margin-bottom: var(--space-3);
+}
+.auth-panel {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+.auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.auth-actions .button {
+  min-height: 34px;
+}
+.auth-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  color: var(--ink-secondary);
+  background: var(--sakura-tint);
+  border-radius: var(--radius-control);
+  box-shadow: inset 3px 0 0 var(--sakura-strong);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-read);
+}
+.auth-note strong {
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.auth-login-state {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--page);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+}
+.repo-auth .auth-login-message {
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-read);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.auth-device {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.auth-field-label {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.auth-code,
+.auth-url code {
+  font-family: "Monaspace Xenon", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.auth-device .auth-code {
+  min-width: 0;
+  padding: 6px 10px;
+  color: var(--ink);
+  background: var(--mount);
+  border-radius: var(--radius-photo);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  user-select: all;
+}
+.auth-url {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+.auth-url code {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink-secondary);
+  font-size: var(--fs-xs);
+}
+.auth-install p {
+  margin: 0 0 var(--space-3);
+}
+.auth-small {
+  min-height: 30px;
+  padding: 5px 10px;
+  font-size: var(--fs-xs);
+}
+.auth-warning {
+  color: var(--sakura-strong);
+  box-shadow: inset 3px 0 0 var(--sakura);
+}
+.repo-dialog #repo-error,
+.preview-details #edit-error {
+  margin-top: var(--space-4);
+}
+.workspace-picker {
+  margin-bottom: var(--space-4);
+}
+.workspace-links {
+  display: grid;
+  gap: var(--space-2);
+  max-height: 180px;
+  overflow: auto;
+}
+.workspace-link {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+.workspace-link[aria-current="page"] {
+  background: var(--mount);
+  border-color: var(--line-strong);
+}
+#github-fields > label {
+  margin-bottom: 6px;
+}
+#github-fields > .field-help {
+  margin-top: var(--space-2);
+}
+#github-fields select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+#import-result {
+  margin-top: var(--space-4);
+}
+
+/* Confirm and result */
+.confirm-dialog {
+  width: min(460px, calc(var(--viewport-width) - 40px));
+}
+.confirm-dialog .dialog-body > p {
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: var(--fs-body);
+  line-height: var(--lh-read);
+  white-space: pre-line;
+}
+.confirm-dialog .notice {
+  margin-top: var(--space-4);
+}
+.result-dialog {
+  width: min(520px, calc(var(--viewport-width) - 40px));
+}
+.result-dialog .dialog-body p {
+  margin-top: 0;
+  color: var(--ink-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-read);
+  overflow-wrap: anywhere;
+}
+.result-dialog dl {
+  display: grid;
+  grid-template-columns: minmax(64px, auto) minmax(0, 1fr);
+  gap: 10px var(--space-4);
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+.result-dialog dt {
+  color: var(--muted);
+}
+.result-dialog dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.result-dialog .dialog-footer {
+  justify-content: flex-end;
+}
+

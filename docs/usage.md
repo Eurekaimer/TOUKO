@@ -6,7 +6,7 @@
 
 ## 1. 环境与构建
 
-CLI 构建需要 Go 1.27.1 或更高版本（以 `go.mod` 为准）、Git（须支持 SHA-1 repository 和 `show-ref --exists`，建议 2.46+）、可写的本地 state 目录。SQLite 是纯 Go driver，不需要 CGO 或另外启动数据库服务。GitHub 浏览器登录需要安装 GitHub CLI（`gh`）；已有 `gh` 登录可直接复用，也可改用 `GITHUB_TOKEN` / `GH_TOKEN`。离线 demo 另外需要 Bash、Python 3（仅标准库断言，不是 CLI 的运行依赖）。
+CLI 构建需要 Go 1.27.3 或更高版本（以 `go.mod` 为准）、Git（须支持 SHA-1 repository 和 `show-ref --exists`，建议 2.46+）、可写的本地 state 目录。SQLite 是纯 Go driver，不需要 CGO 或另外启动数据库服务。GitHub 浏览器登录需要安装 GitHub CLI（`gh`）；已有 `gh` 登录可直接复用，也可改用 `GITHUB_TOKEN` / `GH_TOKEN`。离线 demo 另外需要 Bash、Python 3（仅标准库断言，不是 CLI 的运行依赖）。
 
 在项目根目录（Linux/macOS）：
 
@@ -25,30 +25,30 @@ go vet ./...
 $env:CGO_ENABLED = "0"
 go build -trimpath -o touko.exe .\cmd\touko
 .\touko.exe --help
-go build -trimpath -ldflags "-H=windowsgui" -o touko-desktop.exe .\cmd\touko-desktop
+go build -trimpath -ldflags "-H=windowsgui" -o touko-desktop.exe .\apps\desktop
 ```
 
 发布构建固定使用 `CGO_ENABLED=0`、`-trimpath -s -w`，并注入 `buildinfo`；Windows 桌面加 `-H=windowsgui` 只是不弹控制台，不改变 WebView2 依赖。Windows 的 SQLite 路径编码、目录同步与原子替换已按平台实现，并由 release matrix 的原生回归覆盖。不要直接修改 `.touko` metadata 或 SQLite 表来操作图片；使用 CLI 保持内容描述、staging base 和 publication journal 一致。
 
 ### 桌面窗口与本地包（可选）
 
-`touko-desktop` 用系统 WebView（Linux 需要 GTK3 + WebKitGTK 4.1，Windows WebView2，macOS WKWebView）显示与 `touko serve` 完全相同的界面，不启动完整浏览器、不使用 Electron，但仍有渲染内核，内存要按完整进程树量。MyGo 不打包 Chromium 或 Node：界面 HTML/CSS/JS/字体以 `go:embed` 编入二进制，Go 后端用本机回环 HTTP 提供页面并桥接剪贴板。二进制仍内嵌约 12 MiB 字体、SQLite 与图像处理代码，所以包小不等于运行内存小。窗口关闭默认隐藏到系统托盘；托盘菜单提供显示主窗口、在浏览器中打开、打开工作区目录和退出，只有“退出”才会释放 HTTP 端口与 SQLite，SIGINT/SIGTERM 也一样。没有托盘支持时它会明确提示“关闭窗口即停止 TOUKO”，不会留下无法找回的隐藏窗口。Linux 桌面已在 Wayland 上实机验收；Windows 与 macOS 桌面由发布流程原生构建并通过 CLI smoke，但窗口、托盘和剪贴板尚未 GUI 验收。
+前端入口、独立构建产物和裁剪方式见 [构建与前端分层](build.md)。`touko-desktop` 用系统 WebView（Linux 需要 GTK 4.14+ / WebKitGTK 6.0，Windows WebView2，macOS WKWebView）显示与 `touko-browser` / `touko serve` 完全相同的界面，不启动完整浏览器、不使用 Electron，但仍有渲染内核，内存要按完整进程树量。MyGo 不打包 Chromium 或 Node：界面 HTML/CSS/JS/字体以 `go:embed` 编入二进制，Go 后端用本机回环 HTTP 提供页面并桥接剪贴板。二进制仍内嵌约 3 MiB WOFF2 字体子集、SQLite 与图像处理代码，所以包小不等于运行内存小。窗口关闭默认隐藏到系统托盘；托盘菜单提供显示主窗口、在浏览器中打开、打开工作区目录和退出，只有“退出”才会释放 HTTP 端口与 SQLite，SIGINT/SIGTERM 也一样。没有托盘支持时它会明确提示“关闭窗口即停止 TOUKO”，不会留下无法找回的隐藏窗口。Linux 桌面已在 Wayland 上实机验收；Windows 与 macOS 桌面由发布流程原生构建并通过 CLI smoke，但窗口、托盘和剪贴板尚未 GUI 验收。
 
 ```bash
-go build -trimpath -o /tmp/touko-desktop ./cmd/touko-desktop
+go build -trimpath -o /tmp/touko-desktop ./apps/desktop
 /tmp/touko-desktop --state-dir "$HOME/.local/share/touko-gallery"   # 省略则用默认 state 目录
 ```
 
-Windows 本地构建使用 `go build -trimpath -ldflags "-H=windowsgui" -o touko-desktop.exe .\cmd\touko-desktop`，避免启动时附带控制台窗口。
+Windows 本地构建使用 `go build -trimpath -ldflags "-H=windowsgui" -o touko-desktop.exe .\apps\desktop`，避免启动时附带控制台窗口。
 
-Arch 系可以直接装成本地包：`packaging/PKGBUILD` 从当前 checkout 构建（含未提交改动），安装 `touko`、`touko-desktop`、桌面条目和 16–256px 图标：
+Arch 系可以直接装成本地包：`packaging/PKGBUILD` 从当前 checkout 构建（含未提交改动），安装 `touko`、`touko-browser`、`touko-desktop`、桌面条目和 16–256px 图标：
 
 ```bash
 cd packaging && makepkg -si     # 需要 fakeroot；会要求 sudo 安装
 touko-desktop
 ```
 
-任务栏/应用菜单的图标靠 freedesktop 规则：窗口的 app_id 是**可执行文件基名**，所以包里装的桌面条目叫 `touko-desktop.desktop`，图标放在 `hicolor/<尺寸>/apps/touko.png`。把二进制改名会让图标查不到。图标由 `packaging/make-icons.py`（需要 Pillow）从本机 `logo/touko-logo.png` 裁出方形后生成；原 logo 不进入仓库与包，重新生成只影响 `internal/desktop/assets/` 下已提交的派生 PNG。
+任务栏/应用菜单按可执行文件名匹配 `touko-desktop.desktop`，改名可能导致图标失效。`python3 packaging/make-icons.py`（需要 Pillow）将方形 `logo/touko-logo.png` 整图缩放为桌面和打包用的 16–256 px PNG，同时更新浏览器的 PNG 与 SVG favicon。重新构建后生效。
 
 ## 2. 先运行自动验收 demo
 
@@ -72,7 +72,7 @@ ROOT=/tmp/脚本实际输出的目录
 
 ## 3. 亲自导入你的 logo
 
-用户提供的 `logo/touko-logo.png` 保持原文件不动。可继续使用 demo 的 binary/state，也可按下一节另建 gallery。
+以下示例只读项目的黑白线稿 `logo/touko-logo.png`，不会改动源图。可继续使用 demo 的 binary/state，也可按下一节另建 gallery。
 
 ```bash
 ID=$("$ROOT/touko" --state-dir "$ROOT/device-a" add logo/touko-logo.png \
@@ -216,6 +216,8 @@ LEGACY_STATE="$HOME/.local/share/touko-legacy"
 如果 B 已 stage edit，而 A 删除并发布该 Asset，B commit 返回 conflict（退出码3，delete_modify），不会让图片复活。决定丢弃 B 全部未发布工作后，执行 B 的 `reset --staged; sync`。没有自动 merge/rebase。
 
 ## 8. 恢复、cache 与故障排查
+
+日常添加、编辑和删除只更新暂存工作区，不需要每次运行 `reindex`。其他设备发布后用 `sync`；只检查完整性用 `verify`；本地索引损坏或丢失才用 `reindex`。后两者仍会读完所有引用的图片，本地 Git 的批读减少的是子进程开销，不是校验范围。远端仓库可能产生大量下载，见[基准与边界](benchmark.md)。
 
 | 现象 | 处理方式 | 不要做什么 |
 | --- | --- | --- |

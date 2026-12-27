@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -51,12 +52,12 @@ func TestIdentityAndSelectors(t *testing.T) {
 }
 
 func TestNamespace(t *testing.T) {
-	for _, s := range []string{"default", "blog", "a_b-1", ""} {
+	for _, s := range []string{"default", "blog", "a_b-1", "", "0", strings.Repeat("a", 63)} {
 		if _, err := ParseNamespace(s); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, s := range []string{"..", "../blog", "Blog", "图片", "a/b", "a.b"} {
+	for _, s := range []string{"..", "../blog", "Blog", "图片", "a/b", "a.b", "_b", "-b", "a\n", strings.Repeat("a", 64)} {
 		if _, err := ParseNamespace(s); err == nil {
 			t.Fatalf("accepted %q", s)
 		}

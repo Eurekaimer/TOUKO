@@ -40,7 +40,7 @@ jobs:
       - name: Vet and JS syntax check
         run: |
           go vet ./...
-          node --check internal/webview/static/app.js
+          for file in internal/webview/static/*.js; do node --check "$file"; done
       - name: Test with race detector
         run: go test -race ./...
       - name: Python utility checks

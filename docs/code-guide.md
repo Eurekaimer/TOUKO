@@ -60,7 +60,7 @@
 | 6 | `internal/app/{commit,sync,refresh,repo,verify,import}.go` | 哪一步使修改对外可见？更新 clone 与读取怎样持同锁？原路径导入及中断恢复怎样工作？ |
 | 7 | `internal/repository/git.go`、`internal/localgit/repository.go`、`internal/github/{client,repository}.go`、`internal/delivery/url.go` | 同一端口怎样落到真实 Git 命令和 HTTP？两者原子性有何差别？ |
 | 8 | `cmd/touko/main.go`、`internal/cli/{root,repo,assets,publication,delivery}.go` | 参数、标准输入、输出契约和后端装配如何连接前面的业务？ |
-| 9 | `internal/cli/serve.go`、`internal/webview/{server,api,auth,read,workspaces,preview,static,host}.go`、`static/{index.html,style.css,app.js}` | 多工作区 HTTP 边界怎样接到各自 Service？网页状态为什么不能取代耐久 stage？ |
+| 9 | `internal/cli/serve.go`、`internal/webview/{server,api,auth,read,workspaces,preview,static,host}.go`、`static/{index.html,partials/*.html,*.css,*.js}` | 多工作区 HTTP 边界怎样接到各自 Service？网页状态为什么不能取代耐久 stage？ |
 
 第一遍读每个函数时只标注四件事：**输入、输出、不变量、副作用**。第二遍再跟错误分支。最后通过测试理解为什么需要这些防线，比照着代码逐行翻译更有效。
 
@@ -172,7 +172,7 @@ CLI addCommand
     → Lock → Store.Load → mutable
     → 对每个 input：Ingest → staging.Install → NewAssetID
     → normalize tags/collections → 构造完整 Asset 与 add change
-    → bindBase → Store.Save（先 cache 事务，再耐久 workspace）
+    → bindBase → Store.SaveWorkspace（已提交索引不变）
   → 输出 AssetView 或 UUID / Markdown
 ```
 
@@ -180,25 +180,25 @@ CLI addCommand
 2. `mutable` 拒绝没有 committed snapshot 的状态，也拒绝尚未解决的 publication。此时应先 sync/recovery，不是继续堆积本地修改。
 3. 每个输入完整流过临时文件，计算 SHA-256、size，并从临时文件读 header。Install 校验且安装 payload。
 4. 每次 add 都生成新的 UUID。即使 payload 已存在，也不复用别的 Asset UUID。
-5. 内存中准备完所有 changes 后才 `Save`。第几个输入坏掉都不能留下部分 batch rows。
+5. 所有输入就绪后才 `SaveWorkspace`。暂存不重写已提交的 SQLite 行；导入旧图可能同时刷新快照，所以仍要走完整 `Save`。
 6. 失败会尝试按调用前的 stage 引用清理新产生的无引用 payload；文件系统清理失败仍可能留下无引用文件，不能把这种清理承诺夸大为跨 SQLite/文件系统的单一事务。
 
 | 时刻 | remote/cache HEAD | stage | journal |
 | --- | --- | --- | --- |
 | add 前 | 都是 B | 可能已有修改 | 必须为空 |
 | 摄取过程中 | 不变 | 旧的持久状态尚未改变 | 空 |
-| Save 成功 | 不变 | 新 add 已持久化，base=B | 空 |
-| 输入或 Save 失败 | 不变 | 原持久状态保留 | 空 |
+| SaveWorkspace 成功 | 不变 | 新 add 已持久化，base=B | 空 |
+| 输入或原子替换前失败 | 不变 | 原持久状态保留 | 空 |
 
 输出失败不等于业务事务回滚：例如 stdout 被关闭时，Add 可能已经保存成功。此时查 `status --json`，不要凭“没有看到 ID 输出”判断一定没暂存。
 
 ### 4.2 metadata edit / rm：修改记录，不直接改 Git
 
-`Edit → Lock → Load → mutable → ResolveAsset(union) → 合并字段 → bindBase → Save`。
+`Edit → Lock → Load → mutable → ResolveAsset(union) → 合并字段 → bindBase → SaveWorkspace`。
 
 `EditOptions.Title` 是指针，tags/collections 也是可选指针：nil 表示“没有提供该字段”，非 nil 的空值表示“明确清空”。CLI 通过 `Flags().Changed` 区分未传 `--title` 与 `--title ""`；`--tag` 是完整替换列表，不是追加。`normalize` 对 tag/collection trim、去空、排序、去重，但不转小写。
 
-`Remove → Lock → Load → mutable → 先解析全部 selectors → 应用 changes → bindBase → Save → cleanup`。先解析全部 selector 的原因是：第二个 UUID 无效时，不能让第一个删除已经生效。重复 selector 会去重。
+`Remove → Lock → Load → mutable → 先解析全部 selectors → 应用 changes → bindBase → SaveWorkspace → cleanup`。先解析全部 selector 的原因是：第二个 UUID 无效时，不能让第一个删除已经生效。重复 selector 会去重。
 
 编辑/删除解析使用 `union`：committed IDs 加 staged adds，**包含 staged-delete 的 committed ID**。可见列表则使用 `overlay` 隐藏 delete。这两个集合不同，才能区分“重复删除”和“从未存在”。
 
@@ -254,7 +254,9 @@ CLI commitCommand → Service.Commit
 
 ### 4.4 sync / recovery：先查发布关系，再决定能否覆盖本地
 
-普通 GitHub CLI/Web 同步是 `SyncWith → Lock → Load 判断 journal → prepare(创建/更新 clone) → syncLocked → clone.Head → ReadSnapshot(固定 head) → sameRepository → Store.Save`。更新与读 HEAD 在同一个工作区锁内，第一次 sync 就读更新后的快照，而不是后台 fetch、下次才生效；这是显式网络动作。底层 `Sync` 本身只读取传入的 Git adapter，不自动 fetch。
+普通 GitHub CLI/Web 同步是 `SyncWith → Lock → Load 判断 journal → prepare(创建/更新 clone) → syncStateLocked → clone.Head → ReadSnapshot(固定 head) → sameRepository → Store.Save`。检查日志和读取快照共用锁内的一份工作区状态；若发生日志恢复，第二次同步重新加载恢复后的状态。底层 `Sync` 只读传入的 Git adapter，不自动 fetch。
+
+本地快照按不可变 SHA 把元数据交给一个 `git cat-file --batch --buffer` 进程。`verify` 和 `reindex` 另开一条批流读去重后的图片，逐个验证对象 ID、类型、长度、帧分隔符、格式、尺寸和已有的 SHA-256。流式读取不把所有图片留在内存里，出错即终止并回收 Git；通过全部校验才替换索引。GitHub API 仍使用有界并发读取元数据。
 
 - 先把分支解析成一个 immutable commit，再按它的 tree 和 blob ID 读取，避免扫描期间外部分支变化导致“半个旧 gallery 加半个新 gallery”。
 - 没有 stage 时，可扫描并替换 cache。
@@ -506,7 +508,7 @@ JSON `publication` 存在不一定表示远程失败，也可能是远程已成�
 
 `url SELECTOR --provider github|jsdelivr` 的结果由 branch 与 object path 推导，不是 immutable commit URL。对 staged add，`--json` 的 `committed:false` 和人类输出的 stderr 提示说明它还是 prospective link；metadata-only modified 的图片 placement 已提交，因此不应把 committed 字段理解为“所有当前 metadata 已提交”。local/private 不提供公网链接或 Markdown 假成功。
 
-当前范围之外：TUI、缩略图服务、R2、复制/插件后端、TOUKO 自建 OAuth 凭据管理、namespace move、原图替换、自动 merge、历史 purge、CDN 缓存清除。现有桌面壳保留；本轮操作入口仍是浏览器验收，不能把未来桌面优化或 AUR 发布当成已完成能力。
+桌面与浏览器共用缩略图缓存。R2 是可选的分发镜像，不取代 Git；发布后的对账只做一次 PUT 后回读，确认归属和内容证据后才写入成功回执。当前范围不含 TUI、TOUKO 自建 OAuth 凭据管理、自动 merge、历史 purge 或 CDN 缓存清除。
 
 ### 8.8 Webview：先读状态，再追事件，最后追副作用
 
@@ -520,9 +522,9 @@ JSON `publication` 存在不一定表示远程失败，也可能是远程已成�
 6. **编辑、目录与链接**：原 metadata 编辑仍支持多个 tags/collections，留空清空。`assetPath` 用真实 path 或 canonical 派生筛选/显示；Copy Markdown 转义 alt 并派生 Raw/jsDelivr URL。剪贴板 API 受浏览器权限约束，失败提供可手动复制框，不能把“生成正确文本”当作“自动复制成功”。DOM 不拼接不可信 HTML。
 7. **原图读取**：`imageSnapshot` 从一致视图计算 ETag；304 不访问文件、clone 或 API。新索引缓存对应树的 blob ID；旧索引可以按记录摘要匹配 clone 元数据。GitHub 预览先校验工作树同路径文件的 SHA-256，命中即读；未命中再读本地固定 blob，仍缺失才回退 API，不 fetch。暂存文件只在 ETag 不命中时持 `workMu` 打开。查重另走后台归档，不在预览热路径算摘要。
 8. **发布、同步与重建**：commit/reset 继续原 coordinator；sync 在同锁中先更新 clone 再读，journal 走 API；verify 不 fetch。reindex 使用现有 Service 连接重建，未决 journal 仍需 sync。409/conflict 保留修改、不自动 reset；移除/reset 明确确认，journal 单独显示，toast 不是发布事实。
-9. **桌面窗口**：`cmd/touko-desktop → desktop.Run` 在主 goroutine 上开 MyGo 窗口，复用同一个 `webview.Listen` 与内嵌 UI；`browser.Open` 是 serve 与托盘菜单共用的系统打开方式。窗口关闭默认只是隐藏并继续本地服务，托盘菜单负责“显示主窗口 / 在浏览器中打开 / 打开工作区目录 / 退出”。两个必须保留的约束：被点击的托盘菜单项要被 Go 侧一直引用（MyGo 用弱引用按 uid 找回 `*MenuItem`，被回收后菜单可见但点击无效），而 `Window.OnClose` 的 `PreventDefault` 必须让退出流程放行（MyGo 遇到任何拒绝关闭的窗口就取消整次退出）。面板/任务栏里的图标不由应用绘制：窗口的 Wayland app_id 是**可执行文件基名**，因此发行包装必须安装与之同名的 `touko-desktop.desktop` 并把图标放进 hicolor 主题，这与微信、qBittorrent 等普通应用完全同一条路径。
+9. **桌面窗口**：`apps/desktop → desktop.Run` 在主 goroutine 上开 MyGo 窗口，复用同一个 `webview.Listen` 与内嵌 UI；`apps/browser → webserver.Run` 提供无窗口浏览器模式，`cmd/touko serve` 也调用同一个 `webserver.Run`。`browser.Open` 是 serve、touko-browser 与托盘菜单共用的系统打开方式。窗口关闭默认只是隐藏并继续本地服务，托盘菜单负责“显示主窗口 / 在浏览器中打开 / 打开工作区目录 / 退出”。两个必须保留的约束：被点击的托盘菜单项要被 Go 侧一直引用（MyGo 用弱引用按 uid 找回 `*MenuItem`，被回收后菜单可见但点击无效），而 `Window.OnClose` 的 `PreventDefault` 必须让退出流程放行（MyGo 遇到任何拒绝关闭的窗口就取消整次退出）。面板/任务栏里的图标不由应用绘制：窗口的 Wayland app_id 是**可执行文件基名**，因此发行包装必须安装与之同名的 `touko-desktop.desktop` 并把图标放进 hicolor 主题，这与微信、qBittorrent 等普通应用完全同一条路径。
 
-修改页面前，先决定变化属于“过滤/展示”还是“实际 metadata/发布协议”。前者留在 app.js；后者沿 API → Service → domain/planner 检查，不能在前端写 Git tree 或另存一套分类 JSON。完整接口与各具名函数见 [函数导航的 Webview 章节](function-reference.md#14-internalwebview本地图库边界与浏览器控制器)。
+修改页面前，先决定变化属于“过滤/展示”还是“实际 metadata/发布协议”。前者按功能放进 `static/{core,ui,gallery,preview,upload,auth,repo,delivery,operations,events}.js`；样式按功能放进 `base/shell/controls/gallery/dialogs/repository/responsive/library/settings.css`；HTML 对话框和布局片段放在 `static/partials/`。后者沿 API → Service → domain/planner 检查，不能在前端写 Git tree 或另存一套分类 JSON。完整接口与各具名函数见 [函数导航的 Webview 章节](function-reference.md#14-internalwebview本地图库边界与浏览器控制器)。
 
 ## 9. 下一步按问题查文档
 

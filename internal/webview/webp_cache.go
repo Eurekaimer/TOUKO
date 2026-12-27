@@ -34,6 +34,7 @@ type webpCache struct {
 	mu      sync.Mutex
 	entries []webpEntry
 	bytes   int
+	expiry  *time.Timer
 }
 
 func (c *webpCache) remove(i int) {
@@ -41,13 +42,29 @@ func (c *webpCache) remove(i int) {
 	c.entries = slices.Delete(c.entries, i, i+1)
 }
 
-func (c *webpCache) get(key webpKey) (webpEntry, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := time.Now()
+func (c *webpCache) prune(now time.Time) {
 	for len(c.entries) > 0 && now.Sub(c.entries[0].createdAt) >= webpTTL {
 		c.remove(0)
 	}
+}
+
+// One wakeup for the oldest entry, none when empty. A tray session may never
+// request another estimate, so lookup alone cannot enforce retention time.
+func (c *webpCache) expire() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.prune(time.Now())
+	if len(c.entries) == 0 {
+		c.expiry = nil
+		return
+	}
+	c.expiry.Reset(time.Until(c.entries[0].createdAt.Add(webpTTL)))
+}
+
+func (c *webpCache) get(key webpKey) (webpEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.prune(time.Now())
 	for i := range c.entries {
 		if c.entries[i].key == key {
 			return c.entries[i], true
@@ -74,4 +91,7 @@ func (c *webpCache) put(entry webpEntry) {
 	entry.createdAt = time.Now()
 	c.entries = append(c.entries, entry)
 	c.bytes += len(entry.data)
+	if c.expiry == nil {
+		c.expiry = time.AfterFunc(webpTTL, c.expire)
+	}
 }

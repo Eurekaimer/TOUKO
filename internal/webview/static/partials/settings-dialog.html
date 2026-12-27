@@ -1,0 +1,465 @@
+    <dialog
+      id="settings-dialog"
+      class="dialog settings-dialog"
+      aria-labelledby="settings-heading"
+    >
+      <div class="dialog-header">
+        <h2 id="settings-heading">设置</h2>
+        <button
+          type="button"
+          class="icon-button"
+          data-close
+          aria-label="关闭设置"
+        >
+          <svg class="icon"><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <form id="settings-form">
+        <div class="settings-tabs" role="tablist" aria-label="设置分区">
+          <button
+            type="button"
+            role="tab"
+            id="settings-tab-appearance"
+            aria-controls="settings-panel-appearance"
+            aria-selected="true"
+            data-settings-tab="appearance"
+          >
+            外观
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="settings-tab-library"
+            aria-controls="settings-panel-library"
+            aria-selected="false"
+            tabindex="-1"
+            data-settings-tab="library"
+          >
+            图库
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="settings-tab-cloudflare"
+            aria-controls="settings-panel-cloudflare"
+            aria-selected="false"
+            tabindex="-1"
+            data-settings-tab="cloudflare"
+          >
+            R2 分发
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="settings-tab-about"
+            aria-controls="settings-panel-about"
+            aria-selected="false"
+            tabindex="-1"
+            data-settings-tab="about"
+          >
+            关于
+          </button>
+        </div>
+        <div class="dialog-body">
+          <div
+            class="settings-panel"
+            id="settings-panel-appearance"
+            role="tabpanel"
+            aria-labelledby="settings-tab-appearance"
+          >
+          <section
+            class="settings-section"
+            aria-labelledby="settings-appearance-heading"
+          >
+            <h3 id="settings-appearance-heading"
+              >显示与外观
+              <span
+                class="help-tip"
+                tabindex="0"
+                role="img"
+                aria-label="显示与外观说明"
+                title="范围 75%–200%。界面大小调整按钮、间距和图片卡片；字体大小只调整文字。Ctrl + / Ctrl − 调整界面，Ctrl 滚轮调整文字，Ctrl 0 恢复默认。设置只保存在本机。"
+                >?</span
+              ></h3>
+            <div class="settings-grid-2">
+              <label class="display-setting" for="ui-scale">
+                <span
+                  >界面大小
+                  <output id="ui-scale-value" for="ui-scale">100%</output></span
+                >
+                <input
+                  id="ui-scale"
+                  type="range"
+                  min="75"
+                  max="200"
+                  step="5"
+                  value="100"
+                  aria-describedby="ui-scale-help"
+                />
+              </label>
+              <label class="display-setting" for="font-scale">
+                <span
+                  >字体大小
+                  <output id="font-scale-value" for="font-scale">100%</output></span
+                >
+                <input
+                  id="font-scale"
+                  type="range"
+                  min="75"
+                  max="200"
+                  step="5"
+                  value="100"
+                  aria-describedby="font-scale-help"
+                />
+              </label>
+            </div>
+            <p id="ui-scale-help" class="sr-only">整体调整按钮、间距和图片卡片。</p>
+            <p id="font-scale-help" class="sr-only">单独调整文字大小。</p>
+            <p id="display-save-status" class="field-help settings-status" role="status">
+              已保存到本机
+            </p>
+            <div
+              id="display-error"
+              class="notice error"
+              role="alert"
+              hidden
+            ></div>
+          </section>
+          </div>
+          <div
+            class="settings-panel"
+            id="settings-panel-library"
+            role="tabpanel"
+            aria-labelledby="settings-tab-library"
+            hidden
+          >
+          <section
+            class="settings-section"
+            aria-labelledby="settings-local-copy-heading"
+          >
+            <h3 id="settings-local-copy-heading"
+              >本地读图副本
+              <span
+                class="help-tip"
+                tabindex="0"
+                role="img"
+                aria-label="本地读图副本说明"
+                title="预览优先读取本机固定的 Git 对象，缺少时才访问 GitHub。GitHub 仓库默认使用状态目录的 clone/，本地仓库直接读取原路径。迁移对象是下方「Cloudflare R2」区域当前选择的 GitHub 成员。"
+                >?</span
+              ></h3>
+            <div id="local-copy-paths" class="local-copy-paths"></div>
+            <p id="local-copy-empty" class="field-help" hidden>
+              尚未连接仓库。
+            </p>
+            <div id="local-copy-move" class="local-copy-move" hidden>
+              <label for="local-copy-destination"
+                ><span class="label-with-help"
+                  >自定义副本路径
+                  <span
+                    class="help-tip"
+                    tabindex="0"
+                    role="img"
+                    aria-label="自定义副本路径说明"
+                    title="目标目录必须不存在或为空；父目录会自动创建。迁移会移动 .git 和全部工作树文件，不会重新克隆，也不会联系远端。"
+                    >?</span
+                  ></span
+                ><input
+                  id="local-copy-destination"
+                  type="text"
+                  spellcheck="false"
+                  autocomplete="off"
+                  placeholder="/home/you/Touko/clone"
+                /></label
+              >
+              <div class="local-copy-actions">
+                <button
+                  type="button"
+                  class="button secondary"
+                  id="local-copy-move-button"
+                  data-mutation
+                >
+                  移动副本
+                </button>
+                <button
+                  type="button"
+                  class="text-button"
+                  id="local-copy-reset"
+                  data-mutation
+                >
+                  恢复默认位置
+                </button>
+              </div>
+              <p
+                id="local-copy-status"
+                class="field-help"
+                role="status"
+              ></p>
+              <div
+                id="local-copy-error"
+                class="notice error"
+                role="alert"
+                hidden
+              ></div>
+            </div>
+          </section>
+          <section class="settings-section" aria-labelledby="settings-hash-heading">
+            <h3 id="settings-hash-heading"
+              >图片查重
+              <span
+                class="help-tip"
+                tabindex="0"
+                role="img"
+                aria-label="图片查重说明"
+                title="开启后在后台为本机图片归档 SHA-256；不阻塞上传或预览。查重只比较已归档的内容，不会删除文件。"
+                >?</span
+              ></h3>
+            <div class="settings-action-row">
+              <label class="settings-check">
+                <input type="checkbox" id="hash-cache-enabled" disabled />
+                后台归档图片哈希（默认关闭）
+              </label>
+              <button type="button" class="button secondary" id="hash-cache-check" disabled>查重</button>
+            </div>
+            <p id="hash-cache-status" class="field-help settings-status" role="status"></p>
+            <ul id="hash-cache-results" aria-live="polite"></ul>
+          </section>
+          </div>
+          <div
+            class="settings-panel"
+            id="settings-panel-cloudflare"
+            role="tabpanel"
+            aria-labelledby="settings-tab-cloudflare"
+            hidden
+          >
+          <section
+            class="settings-section"
+            aria-labelledby="settings-cloudflare-heading"
+          >
+            <h3 id="settings-cloudflare-heading"
+              >Cloudflare R2（可选）
+              <span
+                class="help-tip"
+                tabindex="0"
+                role="img"
+                aria-label="Cloudflare R2 设置说明"
+                title="Cloudflare 镜像把已提交的图片额外复制到 R2 存储桶，供自定义域或公开地址访问；GitHub 仍是唯一发布来源，不开启时原有功能不变。请先为存储桶绑定自定义域并确认 DNS、证书与缓存生效；保存只写本机配置，不会上传图片、提交 GitHub 或修改远端。已有图片需在「同步 Cloudflare」中显式同步，之后的新提交才会自动镜像。r2.dev 公共地址仅在验证可访问后使用；TOUKO 不会自动改动 Cloudflare 配置。"
+                >?</span
+              ></h3>
+            <p id="settings-no-repo" class="notice warning" hidden>
+              当前没有可配置的 GitHub 仓库成员；Cloudflare 仅支持 GitHub 仓库。
+            </p>
+            <label id="settings-member-field"
+              ><span class="label-with-help"
+                >工作区 / 成员
+                <span
+                  class="help-tip"
+                  tabindex="0"
+                  role="img"
+                  aria-label="成员选择说明"
+                  title="配置按成员独立保存。统一图库中请先选择要配置的仓库；保存不会影响其他成员。"
+                  >?</span
+                ></span
+              ><span class="select-field"
+                ><select id="settings-member"></select></span
+            ></label>
+            <div id="cloudflare-private-warning" class="notice warning" hidden>
+              这是私有 GitHub 仓库；启用后已同步图片会通过 R2 公开，请确认需要公开时再开启。
+            </div>
+            <label class="settings-check">
+              <input type="checkbox" id="cloudflare-enabled" />
+              启用 Cloudflare R2 镜像
+            </label>
+            <label
+              ><span class="label-with-help"
+                >R2 Endpoint
+                <span
+                  class="help-tip"
+                  tabindex="0"
+                  role="img"
+                  aria-label="R2 Endpoint 说明"
+                  title="S3 API 地址，必须使用 HTTPS，不要附加查询参数或路径。"
+                  >?</span
+                ></span
+              ><input
+                id="cloudflare-endpoint"
+                type="url"
+                spellcheck="false"
+                autocomplete="off"
+                placeholder="https://&lt;ACCOUNT_ID&gt;.r2.cloudflarestorage.com"
+              /></label
+            >
+            <div class="form-grid settings-form-grid">
+              <label
+                ><span class="label-with-help"
+                  >Bucket
+                  <span
+                    class="help-tip"
+                    tabindex="0"
+                    role="img"
+                    aria-label="Bucket 说明"
+                    title="建议使用独立存储桶，例如 touko-imgs。"
+                    >?</span
+                  ></span
+                ><input
+                  id="cloudflare-bucket"
+                  spellcheck="false"
+                  autocomplete="off"
+                  placeholder="touko-imgs"
+              /></label>
+              <label
+                ><span class="label-with-help"
+                  >公开访问地址
+                  <span
+                    class="help-tip"
+                    tabindex="0"
+                    role="img"
+                    aria-label="公开访问地址说明"
+                    title="显式填写绑定的自定义域，例如 https://img.example.com；TOUKO 不会从 Endpoint 推断域名。"
+                    >?</span
+                  ></span
+                ><input
+                  id="cloudflare-public-base-url"
+                  type="url"
+                  spellcheck="false"
+                  autocomplete="off"
+                  placeholder="https://img.example.com"
+              /></label>
+            </div>
+            <div class="form-grid">
+              <div class="secret-group">
+                <label for="cloudflare-access-key-id">Access Key ID</label>
+                <span class="secret-field"
+                  ><input
+                    id="cloudflare-access-key-id"
+                    type="password"
+                    spellcheck="false"
+                    autocomplete="new-password"
+                    aria-describedby="cloudflare-credentials-status" /><button
+                    type="button"
+                    class="text-button secret-toggle"
+                    id="cloudflare-access-key-id-toggle"
+                    aria-pressed="false"
+                    aria-controls="cloudflare-access-key-id"
+                    aria-label="显示 Access Key ID"
+                  >
+                    显示</button
+                  ></span
+                >
+              </div>
+              <div class="secret-group">
+                <label for="cloudflare-secret-access-key">Secret Access Key</label>
+                <span class="secret-field"
+                  ><input
+                    id="cloudflare-secret-access-key"
+                    type="password"
+                    spellcheck="false"
+                    autocomplete="new-password"
+                    aria-describedby="cloudflare-credentials-status" /><button
+                    type="button"
+                    class="text-button secret-toggle"
+                    id="cloudflare-secret-access-key-toggle"
+                    aria-pressed="false"
+                    aria-controls="cloudflare-secret-access-key"
+                    aria-label="显示 Secret Access Key"
+                  >
+                    显示</button
+                  ></span
+                >
+              </div>
+            </div>
+            <p
+              id="cloudflare-credentials-status"
+              class="field-help credentials-state"
+              role="status"
+            >
+              尚未读取凭据状态。
+            </p>
+            <p class="field-help settings-credentials-help">
+              两个凭据字段同时留空会保留已有凭据；只填写一个会被拒绝。凭据仅保存在本机（0600），不会进入 Git。
+            </p>
+            <p
+              id="cloudflare-settings-status"
+              class="field-help"
+              role="status"
+            ></p>
+            <div
+              id="settings-error"
+              class="notice error"
+              role="alert"
+              hidden
+            ></div>
+            <div class="settings-save-row">
+              <button
+                type="submit"
+                class="button primary"
+                id="cloudflare-save"
+                data-mutation
+              >
+                保存 Cloudflare 设置
+              </button>
+            </div>
+          </section>
+          </div>
+          <div
+            class="settings-panel"
+            id="settings-panel-about"
+            role="tabpanel"
+            aria-labelledby="settings-tab-about"
+            hidden
+          >
+            <section class="settings-section" aria-labelledby="settings-about-heading">
+              <h3 id="settings-about-heading">关于 TOUKO</h3>
+              <dl class="about-list">
+                <div><dt>版本</dt><dd id="about-version">dev</dd></div>
+                <div>
+                  <dt>许可证</dt>
+                  <dd>
+                    <a
+                      href="https://github.com/Eurekaimer/TOUKO/blob/main/LICENSE"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      >MITNC-1.0</a
+                    >
+                  </dd>
+                </div>
+                <div>
+                  <dt>项目</dt>
+                  <dd>
+                    <a
+                      href="https://github.com/Eurekaimer/TOUKO"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      >Eurekaimer/TOUKO</a
+                    >
+                  </dd>
+                </div>
+              </dl>
+              <div class="about-actions">
+                <a
+                  class="button primary"
+                  href="https://github.com/Eurekaimer/TOUKO"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <svg class="github-logo" viewBox="0 0 24 24" aria-hidden="true">
+                    <use href="#i-github" />
+                  </svg>
+                  给 TOUKO 一个 Star
+                </a>
+              </div>
+              <p class="field-help">如果 TOUKO 对你有帮助，欢迎在 GitHub 点一个 Star。</p>
+            </section>
+          </div>
+        </div>
+        <div class="dialog-footer settings-footer">
+          <button type="button" class="text-button" id="reset-display">
+            恢复默认显示
+          </button>
+          <span class="muted">设置只保存在本机</span>
+          <button type="button" class="button secondary" data-close>
+            完成
+          </button>
+        </div>
+      </form>
+    </dialog>
+

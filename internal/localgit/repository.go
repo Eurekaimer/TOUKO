@@ -21,11 +21,19 @@ import (
 
 const zeroID = "0000000000000000000000000000000000000000"
 const maxMetadataOutput = 32 << 20
+const maxCachedTreeEntries = 4096
 
 // Repository addresses one branch of an existing SHA-1 Git repository.
 type Repository struct {
 	path   string
 	branch string
+
+	// Immutable objects never change, so a present object and the last parsed
+	// tree can be reused within one operation without another Git process.
+	cacheMu      sync.Mutex
+	cachedTreeID repository.TreeID
+	cachedTree   []repository.GitEntry
+	lastPresent  string
 }
 
 var _ repository.Git = (*Repository)(nil)
@@ -37,7 +45,7 @@ func Open(ctx context.Context, path, branch string) (*Repository, error) {
 		return nil, err
 	}
 	r := &Repository{path: absolute, branch: branch}
-	if err := r.validateBranch(ctx); err != nil {
+	if err := validateBranch(r.branch); err != nil {
 		return nil, err
 	}
 	// One process answers both questions: object format, then absolute git dir.
@@ -63,7 +71,7 @@ func Init(ctx context.Context, path, branch string) (*Repository, error) {
 	}
 	r := &Repository{path: absolute, branch: branch}
 	// Validate before creating even an empty target directory.
-	if err := r.validateBranch(ctx); err != nil {
+	if err := validateBranch(r.branch); err != nil {
 		return nil, err
 	}
 	info, err := os.Lstat(absolute)
@@ -94,21 +102,6 @@ func Init(ctx context.Context, path, branch string) (*Repository, error) {
 		return nil, err
 	}
 	return Open(ctx, absolute, branch)
-}
-
-func (r *Repository) validateBranch(ctx context.Context) error {
-	if r.branch == "" {
-		return fmt.Errorf("Git branch must not be empty")
-	}
-	out, err := runGit(ctx, "", nil, "check-ref-format", "--branch", r.branch)
-	if err != nil {
-		return err
-	}
-	// Do not accept check-ref-format's previous-checkout name expansion.
-	if strings.TrimSuffix(string(out), "\n") != r.branch {
-		return fmt.Errorf("Git branch shorthand is not allowed")
-	}
-	return nil
 }
 
 // Git environment supplied by a caller must not redirect the repository,
@@ -254,6 +247,13 @@ func (r *Repository) Tree(ctx context.Context, tree repository.TreeID) ([]reposi
 	if err := validateID(string(tree)); err != nil {
 		return nil, err
 	}
+	r.cacheMu.Lock()
+	if r.cachedTreeID == tree && r.cachedTree != nil {
+		entries := append([]repository.GitEntry(nil), r.cachedTree...)
+		r.cacheMu.Unlock()
+		return entries, nil
+	}
+	r.cacheMu.Unlock()
 	out, err := r.run(ctx, nil, "ls-tree", "-r", "-t", "-z", "-l", string(tree))
 	if err != nil {
 		return nil, err
@@ -281,6 +281,12 @@ func (r *Repository) Tree(ctx context.Context, tree repository.TreeID) ([]reposi
 			}
 		}
 		entries = append(entries, entry)
+	}
+	if len(entries) <= maxCachedTreeEntries {
+		r.cacheMu.Lock()
+		r.cachedTreeID = tree
+		r.cachedTree = append([]repository.GitEntry(nil), entries...)
+		r.cacheMu.Unlock()
 	}
 	return entries, nil
 }
@@ -337,13 +343,25 @@ func (b *blobReader) Close() error {
 	return b.closeErr
 }
 
-// HasObject reports whether the object database already holds id.
+// HasObject remembers only the most recent successful probe: opening a
+// checkout and selecting its writer both check the same indexed HEAD.
 func (r *Repository) HasObject(ctx context.Context, id string) bool {
-	if validateID(id) != nil {
+	if validateID(id) != nil || ctx.Err() != nil {
 		return false
 	}
-	_, err := r.run(ctx, nil, "cat-file", "-e", id)
-	return err == nil
+	r.cacheMu.Lock()
+	present := r.lastPresent == id
+	r.cacheMu.Unlock()
+	if present {
+		return true
+	}
+	if _, err := r.run(ctx, nil, "cat-file", "-e", id); err != nil {
+		return false
+	}
+	r.cacheMu.Lock()
+	r.lastPresent = id
+	r.cacheMu.Unlock()
+	return true
 }
 
 func (r *Repository) OpenBlob(ctx context.Context, id repository.BlobID) (io.ReadCloser, error) {
@@ -380,28 +398,37 @@ type localFirst struct {
 }
 
 func (r *localFirst) Commit(ctx context.Context, head domain.RepositoryHead) (repository.GitCommit, error) {
-	if r.local.HasObject(ctx, string(head)) {
-		if commit, err := r.local.Commit(ctx, head); err == nil {
-			return commit, nil
-		}
+	if commit, err := r.local.Commit(ctx, head); err == nil {
+		return commit, nil
 	}
 	return r.Git.Commit(ctx, head)
 }
 
 func (r *localFirst) Tree(ctx context.Context, tree repository.TreeID) ([]repository.GitEntry, error) {
-	if r.local.HasObject(ctx, string(tree)) {
-		if entries, err := r.local.Tree(ctx, tree); err == nil {
-			return entries, nil
-		}
+	if entries, err := r.local.Tree(ctx, tree); err == nil {
+		return entries, nil
 	}
 	return r.Git.Tree(ctx, tree)
 }
 
+// OpenBlob probes the local stream instead of forking cat-file -e first. A
+// missing local object fails before any bytes and falls back to api; once the
+// first byte arrives the immutable bytes are already proven present.
 func (r *localFirst) OpenBlob(ctx context.Context, id repository.BlobID) (io.ReadCloser, error) {
-	if r.local.HasObject(ctx, string(id)) {
-		return r.local.OpenBlob(ctx, id)
+	body, err := r.local.OpenBlob(ctx, id)
+	if err != nil {
+		return r.Git.OpenBlob(ctx, id)
 	}
-	return r.Git.OpenBlob(ctx, id)
+	var first [1]byte
+	n, readErr := io.ReadFull(body, first[:])
+	if readErr != nil && readErr != io.EOF {
+		_ = body.Close()
+		return r.Git.OpenBlob(ctx, id)
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(first[:n]), body), body}, nil
 }
 
 func (r *Repository) IsAncestor(ctx context.Context, ancestor, head domain.RepositoryHead) (bool, error) {

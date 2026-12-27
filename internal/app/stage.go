@@ -1,14 +1,20 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Eurekaimer/TOUKO/internal/domain"
@@ -109,33 +115,17 @@ func (s *Service) Add(ctx context.Context, inputs []Input, opts AddOptions) ([]A
 		}
 	}
 	// One ingest per input, then one shared install/save pass. Nothing is
-	// durably staged until every input has been read and prepared.
-	prepared := make([]PreparedInput, 0, len(inputs))
+	// durably staged until every input has been read and prepared. Each input
+	// owns its own ingest temporary; staging.Install performs the durable sync.
+	prepared, err := s.prepareInputs(ctx, inputs, ns, opts)
 	installed := false
 	defer func() {
 		if !installed {
 			discardTemps(prepared)
 		}
 	}()
-	tempDir := filepath.Join(s.Dir, "stage", "tmp")
-	for _, input := range inputs {
-		if input.Reader == nil {
-			return nil, fmt.Errorf("nil input")
-		}
-		result, err := ingest.IngestWithOptions(ctx, input.Reader, tempDir, ingest.Options{
-			ConvertWebP: opts.ConvertWebP,
-			WebPQuality: opts.WebPQuality,
-			ComputeHash: opts.ComputeHash,
-		})
-		if err != nil {
-			return nil, err
-		}
-		item, err := PrepareInput(result, input.Name, AddOptions{Namespace: ns, Directory: opts.Directory, Title: opts.Title, Tags: opts.Tags, Collections: opts.Collections, KeepOriginalName: opts.KeepOriginalName, Filename: opts.Filename})
-		if err != nil {
-			_ = os.Remove(result.TempPath)
-			return nil, err
-		}
-		prepared = append(prepared, item)
+	if err != nil {
+		return nil, err
 	}
 	// The lock is held: this is the staging instant, one shared timestamp for
 	// the batch, resolved against every path the index already owns.
@@ -156,6 +146,129 @@ func (s *Service) Add(ctx context.Context, inputs []Input, opts AddOptions) ([]A
 	installed = true
 	return out, nil
 }
+
+// distinctInputReaders guards concurrent ingest: a caller that passes the same
+// reader for several inputs must still observe one sequential byte stream.
+func distinctInputReaders(inputs []Input) bool {
+	if len(inputs) < 2 {
+		return false
+	}
+	seen := make(map[io.Reader]struct{}, len(inputs))
+	for _, input := range inputs {
+		if input.Reader == nil {
+			continue
+		}
+		if !reflect.ValueOf(input.Reader).Comparable() {
+			return false
+		}
+		if _, duplicate := seen[input.Reader]; duplicate {
+			return false
+		}
+		seen[input.Reader] = struct{}{}
+	}
+	return true
+}
+
+// prepareInputs ingests every input and builds its immutable staging metadata
+// before the lock assigns paths or anything becomes durable. Distinct readers
+// may be consumed concurrently; a shared reader keeps the sequential path.
+func (s *Service) prepareInputs(ctx context.Context, inputs []Input, ns domain.Namespace, opts AddOptions) ([]PreparedInput, error) {
+	tempDir := filepath.Join(s.Dir, "stage", "tmp")
+	ingestOpts := ingest.Options{
+		ConvertWebP:  opts.ConvertWebP,
+		WebPQuality:  opts.WebPQuality,
+		ComputeHash:  opts.ComputeHash,
+		SkipSync:     true,
+		SkipDirSetup: true,
+	}
+	results := make([]ingest.Result, len(inputs))
+	dropResults := func(from int) {
+		for i := from; i < len(results); i++ {
+			if results[i].TempPath != "" {
+				_ = os.Remove(results[i].TempPath)
+			}
+		}
+	}
+	if err := ingest.PrepareDir(tempDir); err != nil {
+		return nil, err
+	}
+	if !distinctInputReaders(inputs) {
+		for i, input := range inputs {
+			if input.Reader == nil {
+				dropResults(0)
+				return nil, fmt.Errorf("nil input")
+			}
+			result, err := ingest.IngestWithOptions(ctx, input.Reader, tempDir, ingestOpts)
+			if err != nil {
+				dropResults(0)
+				return nil, err
+			}
+			results[i] = result
+		}
+	} else {
+		poolCtx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		errs := make([]error, len(inputs))
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for range min(4, runtime.GOMAXPROCS(0), len(inputs)) {
+			wg.Go(func() {
+				for poolCtx.Err() == nil {
+					i := int(next.Add(1) - 1)
+					if i >= len(inputs) {
+						return
+					}
+					input := inputs[i]
+					if input.Reader == nil {
+						errs[i] = fmt.Errorf("nil input")
+						cancel(errs[i])
+						return
+					}
+					result, err := ingest.IngestWithOptions(poolCtx, input.Reader, tempDir, ingestOpts)
+					if err != nil {
+						errs[i] = err
+						cancel(err)
+						return
+					}
+					results[i] = result
+				}
+			})
+		}
+		wg.Wait()
+		if cause := context.Cause(poolCtx); cause != nil {
+			dropResults(0)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			for _, err := range errs {
+				if err == nil {
+					continue
+				}
+				if errors.Is(err, context.Canceled) && !errors.Is(cause, context.Canceled) {
+					continue
+				}
+				return nil, err
+			}
+			return nil, cause
+		}
+	}
+	// Preparation stays in input order so CreatedAt ordering and view order
+	// match the caller's batch even when ingestion ran concurrently.
+	prepared := make([]PreparedInput, len(inputs))
+	for i, input := range inputs {
+		item, err := prepareOne(results[i], input.Name, ns, opts)
+		if err != nil {
+			dropResults(i)
+			return prepared, err
+		}
+		prepared[i] = item
+	}
+	return prepared, nil
+}
+
+func prepareOne(result ingest.Result, name string, ns domain.Namespace, opts AddOptions) (PreparedInput, error) {
+	return PrepareInput(result, name, AddOptions{Namespace: ns, Directory: opts.Directory, Title: opts.Title, Tags: opts.Tags, Collections: opts.Collections, KeepOriginalName: opts.KeepOriginalName, Filename: opts.Filename})
+}
 func union(st index.State) map[domain.AssetID]domain.Asset {
 	assets := make(map[domain.AssetID]domain.Asset, len(st.Assets)+len(st.Changes))
 	for id, a := range st.Assets {
@@ -168,32 +281,39 @@ func union(st index.State) map[domain.AssetID]domain.Asset {
 	}
 	return assets
 }
-func overlay(st index.State) []AssetView {
-	assets := union(st)
-	for id, c := range st.Changes {
-		switch c.Kind {
+func visibleAsset(st index.State, id domain.AssetID) (AssetView, bool) {
+	if change, ok := st.Changes[id]; ok {
+		switch change.Kind {
 		case domain.Delete:
-			delete(assets, id)
+			return AssetView{}, false
+		case domain.Add:
+			return AssetView{Asset: *change.Asset, State: "added"}, true
 		case domain.Update:
-			assets[id] = *c.Asset
+			return AssetView{Asset: *change.Asset, State: "modified"}, true
 		}
 	}
-	out := make([]AssetView, 0, len(assets))
-	for id, a := range assets {
-		state := "committed"
-		if c, ok := st.Changes[id]; ok {
-			if c.Kind == domain.Add {
-				state = "added"
-			} else {
-				state = "modified"
+	asset, ok := st.Assets[id]
+	return AssetView{Asset: asset, State: "committed"}, ok
+}
+
+func overlay(st index.State) []AssetView {
+	out := make([]AssetView, 0, len(st.Assets)+len(st.Changes))
+	for id := range st.Assets {
+		if view, ok := visibleAsset(st, id); ok {
+			out = append(out, view)
+		}
+	}
+	for id := range st.Changes {
+		if _, present := st.Assets[id]; !present {
+			if view, ok := visibleAsset(st, id); ok {
+				out = append(out, view)
 			}
 		}
-		out = append(out, AssetView{Asset: a, State: state})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i].Asset, out[j].Asset
+		a, b := &out[i].Asset, &out[j].Asset
 		if a.CreatedAt.Equal(b.CreatedAt) {
-			return a.ID.String() < b.ID.String()
+			return bytes.Compare(a.ID[:], b.ID[:]) < 0
 		}
 		return a.CreatedAt.Before(b.CreatedAt)
 	})
@@ -272,7 +392,7 @@ func (s *Service) Edit(ctx context.Context, selector string, opts EditOptions) e
 	}
 	st.Changes[id] = domain.Change{Kind: kind, AssetID: id, Asset: &a}
 	bindBase(&st)
-	return s.Store.Save(ctx, st)
+	return s.Store.SaveWorkspace(ctx, st)
 }
 func (s *Service) Remove(ctx context.Context, selectors []string) error {
 	unlock, err := s.Lock(ctx)
@@ -309,7 +429,7 @@ func (s *Service) Remove(ctx context.Context, selectors []string) error {
 		}
 	}
 	bindBase(&st)
-	if err = s.Store.Save(ctx, st); err != nil {
+	if err = s.Store.SaveWorkspace(ctx, st); err != nil {
 		return err
 	}
 	return s.cleanup(ctx, st)

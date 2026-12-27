@@ -112,6 +112,10 @@ func TestWebPCache(t *testing.T) {
 			t.Fatal("entry expired early")
 		}
 		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if cache.bytes != 0 || cache.expiry != nil {
+			t.Fatal("idle cache retained expired image data or a timer")
+		}
 		if _, ok := cache.get(key); ok {
 			t.Fatal("read extended TTL")
 		}

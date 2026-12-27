@@ -1,0 +1,381 @@
+/* --- Selection strip --------------------------------------------------- */
+.selection-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+  padding: 10px 14px;
+  color: var(--ink-secondary);
+  background: var(--coral-tint);
+  border-radius: var(--radius-control);
+  font-size: var(--fs-xs);
+}
+.selection-bar label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  white-space: nowrap;
+}
+.selection-bar #selected-count {
+  margin-right: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 248px), 248px));
+  justify-content: center;
+  gap: var(--gap-y) var(--gap-x);
+  outline: none;
+}
+.asset-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  /* Large galleries keep only a bounded window of mounted cards; skip layout
+   * and paint for any of those that have scrolled out of view. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 420px;
+}
+.gallery-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding-top: var(--space-6);
+}
+.card-image-wrap {
+  position: relative;
+  padding: 3px;
+  background: var(--mount);
+  border-radius: var(--radius-mount);
+  box-shadow: inset 0 0 0 1px var(--mount-line);
+  transition: background-color 180ms ease;
+}
+/* Staged: the mat becomes kraft paper. Material, not colour-coding alone —
+ * the caption states the state in words as well. */
+.asset-card.is-staged .card-image-wrap {
+  background: var(--kraft-board);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.card-open {
+  display: block;
+  width: 100%;
+}
+.card-image {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: var(--radius-photo);
+  background: #eee;
+  transition: opacity 140ms ease;
+}
+.asset-card:focus-within .card-image {
+  opacity: 0.92;
+}
+.card-image-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  padding: var(--space-4);
+  color: var(--ink-secondary);
+  border-radius: var(--radius-photo);
+  background: #eee;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-body);
+  text-align: center;
+}
+.card-image-error > .icon {
+  width: 26px;
+  height: 26px;
+  color: var(--muted);
+}
+.card-select {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+.card-select input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  cursor: pointer;
+  filter: drop-shadow(0 0 2px #fffffff2) drop-shadow(0 0 1px #0005);
+}
+.asset-card:hover .card-select,
+.asset-card:focus-within .card-select,
+.asset-card.is-selected .card-select,
+.has-selection .card-select {
+  opacity: 1;
+}
+.asset-card.is-selected .card-image-wrap {
+  box-shadow:
+    inset 0 0 0 1px var(--mount-line),
+    0 0 0 2px var(--coral);
+}
+@media (pointer: coarse) {
+  .card-select {
+    opacity: 1;
+  }
+}
+.card-content {
+  min-width: 0;
+  padding: 10px 3px 0;
+}
+.card-heading {
+  height: calc(1em * var(--lh-tight));
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  line-height: var(--lh-tight);
+}
+.card-title {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  transition: color 120ms ease;
+}
+.card-title:hover {
+  color: var(--coral-strong);
+}
+.card-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0 8px;
+  height: 22px;
+  margin: 7px 0 8px;
+  overflow: hidden;
+  font-size: var(--fs-xs);
+  line-height: 22px;
+  white-space: nowrap;
+}
+/* A hairline stands between the namespace and the filing words; it is a rule
+ * rather than an interstitial character, so nothing reads as an "A · B C"
+ * meta string. */
+.namespace-chip:not(:last-child)::after {
+  content: "";
+  display: inline-block;
+  width: 1px;
+  height: 10px;
+  margin-left: 8px;
+  vertical-align: -1px;
+  background: var(--line-strong);
+}
+.namespace-chip {
+  color: var(--muted);
+}
+.card-tag {
+  max-width: 12em;
+  overflow: hidden;
+  color: var(--ink-secondary);
+  text-overflow: ellipsis;
+}
+.card-tag.collection {
+  color: var(--coral-strong);
+}
+.card-tag.none,
+.card-tag.more {
+  color: var(--muted);
+}
+/* A kraft slip pinned to the mount: "written down, not on the remote yet".
+ * It is opaque, so its contrast is stated against the slip, not the photo. */
+.state-chip {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  padding: 2px 9px;
+  color: var(--kraft);
+  background: var(--kraft-tint);
+  border-radius: var(--radius-slip);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  line-height: 1.6;
+}
+.state-chip.modified {
+  color: var(--sakura-strong);
+  background: var(--sakura-tint);
+}
+.card-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0 8px;
+  height: 18px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.card-footer > span {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.card-footer .icon {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  margin-right: 4px;
+}
+.card-footer time {
+  flex: 0 0 auto;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.gallery-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  max-width: var(--measure);
+  margin-top: var(--space-8);
+  padding: 18px 0 var(--space-6);
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-body);
+}
+
+/* --- Empty and loading states ----------------------------------------- */
+.empty-state {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-height: 300px;
+  padding: var(--space-8) 0;
+  max-width: var(--measure);
+}
+.empty-state > .icon {
+  width: 28px;
+  height: 28px;
+  margin-bottom: var(--space-4);
+  color: var(--muted);
+}
+.empty-state h3 {
+  margin: 0 0 6px;
+  font-family: var(--font-display);
+  font-size: var(--fs-lg);
+  font-style: oblique 7deg;
+  font-weight: 400;
+}
+.empty-state p {
+  margin: 0 0 var(--space-5);
+  color: var(--ink-secondary);
+  font-size: var(--fs-body);
+  line-height: var(--lh-read);
+}
+.loading-ring {
+  width: 22px;
+  height: 22px;
+  margin-bottom: var(--space-5);
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--coral);
+  border-radius: 50%;
+  animation: spin 900ms linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* --- Notices, banner, toast ------------------------------------------- */
+.notice {
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-read);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.operation-progress {
+  margin: 12px 16px;
+  color: var(--kraft);
+  background: var(--kraft-tint);
+}
+.notice.error {
+  color: var(--sakura-strong);
+  background: var(--sakura-tint);
+  box-shadow: inset 3px 0 0 var(--sakura);
+}
+.notice.warning {
+  color: var(--kraft);
+  background: var(--kraft-tint);
+  box-shadow: inset 3px 0 0 var(--kraft);
+}
+.notice.success {
+  color: var(--coral-strong);
+  background: var(--coral-tint);
+  box-shadow: inset 3px 0 0 var(--coral);
+}
+#page-error {
+  margin-top: var(--space-5);
+}
+.setup-banner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-5);
+  margin: 18vh auto 0;
+  max-width: 42ch;
+}
+.setup-banner strong {
+  font-size: var(--fs-h2);
+  font-weight: 600;
+}
+.setup-banner p {
+  max-width: var(--measure-prose);
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-read);
+}
+.toast {
+  position: fixed;
+  bottom: var(--space-5);
+  left: calc(50% + var(--rail-width) / 2);
+  z-index: 100;
+  transform: translateX(-50%);
+  max-width: min(560px, calc(var(--viewport-width) * 0.84));
+  padding: 12px 18px;
+  color: var(--page);
+  background: var(--ink);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-lift);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-body);
+  text-align: center;
+  white-space: pre-line;
+  pointer-events: none;
+}
+

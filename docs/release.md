@@ -53,9 +53,10 @@ git clone https://github.com/Eurekaimer/TOUKO.git
 cd TOUKO
 git checkout v0.2.0
 
-# 方式一：仅编译当前平台的 CLI 与桌面端
+# 方式一：仅编译当前平台的 CLI、浏览器模式与桌面端
 go build -trimpath -o touko ./cmd/touko
-go build -trimpath -o touko-desktop ./cmd/touko-desktop
+go build -trimpath -o touko-browser ./apps/browser
+go build -trimpath -o touko-desktop ./apps/desktop
 
 # 方式二：使用官方打包脚本生成完整归档与 .sha256 校验文件
 COMMIT=$(git rev-parse HEAD)

@@ -18,8 +18,7 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// The icon ladder in assets/ is derived from the author's artwork by
-// packaging/make-icons.py; the original logo file is not part of the build.
+// packaging/make-icons.py scales the same line drawing as the web favicon.
 // AppIndicator needs a small square image, while compositors that read the
 // window icon get the larger one.
 //
@@ -62,13 +61,14 @@ func Run(stateDir string, port int, output io.Writer) (err error) {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return nil
 	}
-	inheritGitProxy()
+	applyProxy := startGitProxy()
 	// MyGo owns OS signal handling and its native quit event loop.
 	ctx, cancelRequests := context.WithCancel(context.Background())
 	defer cancelRequests()
-	if !mygo.WebViewAvailable() {
-		return errors.New("MyGo requires the system webview: GTK 4.14+ and WebKitGTK 6.0 on Linux, WebView2 on Windows, or WKWebView on macOS")
-	}
+	// MyGo permits the runtime probe on any goroutine. Overlap library
+	// loading with GTK startup, but never create a window before it finishes.
+	available := make(chan bool, 1)
+	go func() { available <- mygo.WebViewAvailable() }()
 	dir, err := app.StateDir(stateDir)
 	if err != nil {
 		return err
@@ -78,6 +78,7 @@ func Run(stateDir string, port int, output io.Writer) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, service.Close()) }()
+	applyProxy()
 	host, err := webview.Listen(ctx, service, os.Getenv("GITHUB_TOKEN"), port)
 	if err != nil {
 		return err
@@ -118,7 +119,13 @@ func Run(stateDir string, port int, output io.Writer) (err error) {
 		}
 		showWindow(window)
 	})()
+	var startErr error
 	mygo.App.WhenReady(func() {
+		if !<-available {
+			startErr = errors.New("MyGo requires the system webview: GTK 4.14+ and WebKitGTK 6.0 on Linux, WebView2 on Windows, or WKWebView on macOS")
+			mygo.App.Quit()
+			return
+		}
 		window = openWindow(host.URL, func(rawURL string) bool {
 			parsed, parseErr := url.Parse(rawURL)
 			if parseErr != nil || !strings.HasSuffix(parsed.Path, "/image") {
@@ -163,7 +170,11 @@ func Run(stateDir string, port int, output io.Writer) (err error) {
 			}
 		})
 	})
-	return mygo.App.Run()
+	err = mygo.App.Run()
+	if startErr != nil {
+		return startErr
+	}
+	return err
 }
 
 // onClose turns a window close into a hide, unless the app is already leaving.
@@ -225,7 +236,7 @@ func showWindow(window *mygo.Window) {
 func openWindow(origin string, onOpenSameOrigin func(string) bool) *mygo.Window {
 	window := mygo.NewWindow(mygo.WindowOptions{
 		Title: "TOUKO", URL: origin, Width: 1440, Height: 960, StateKey: "main",
-		MinWidth: 390, MinHeight: 600, BackgroundColor: "#fbfaf7",
+		MinWidth: 390, MinHeight: 600, BackgroundColor: "#ffffff",
 		// MyGo refuses Go method calls from an origin it does not trust, so the
 		// clipboard bridge would silently never appear on the page.
 		Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled, TrustedOrigins: []string{origin}},

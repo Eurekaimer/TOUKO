@@ -1,0 +1,200 @@
+    <dialog
+      id="preview-dialog"
+      class="dialog preview-dialog"
+      aria-labelledby="preview-heading"
+    >
+      <div class="dialog-header">
+        <h2 id="preview-heading">图片详情</h2>
+        <button
+          type="button"
+          class="icon-button"
+          data-close
+          aria-label="关闭图片详情"
+        >
+          <svg class="icon"><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <div class="preview-layout">
+        <div class="preview-image-wrap">
+          <img id="preview-image" alt="" />
+          <p id="preview-image-error" class="notice error" hidden>
+            原图暂时不可用。请检查仓库连接后重新打开详情。
+          </p>
+          <button type="button" class="button secondary" id="preview-open-external">新窗口打开原图</button>
+          <div class="toast" id="preview-toast" role="status" hidden></div>
+        </div>
+        <form id="edit-form" class="preview-details">
+          <div id="preview-state" class="asset-state"></div>
+          <label>仓库真实路径<span id="asset-path" class="asset-path"></span></label>
+          <label>标题<input id="edit-title" /></label>
+          <fieldset class="preview-choices">
+            <legend>标签</legend>
+            <div id="edit-tags" class="choice-list"></div>
+            <div class="choice-add">
+              <label for="new-tag">添加新标签</label>
+              <input id="new-tag" placeholder="可用逗号或换行分隔" />
+              <button type="button" class="button secondary" id="add-tag">添加</button>
+            </div>
+          </fieldset>
+          <fieldset class="preview-choices">
+            <legend>分类</legend>
+            <div id="edit-collections" class="choice-list"></div>
+            <div class="choice-add">
+              <label for="new-collection">添加新分类</label>
+              <input id="new-collection" placeholder="可用逗号或换行分隔" />
+              <button type="button" class="button secondary" id="add-collection">添加</button>
+            </div>
+          </fieldset>
+          <p class="field-help">取消选择并保存会移除；全部取消可清空。</p>
+          <details class="metadata-details">
+            <summary>图片与内容信息</summary>
+            <dl id="asset-metadata"></dl>
+          </details>
+          <div id="delivery-controls" class="delivery-controls" hidden>
+            <label for="url-provider">公开链接</label>
+            <div class="inline-controls">
+              <span class="select-field"
+                ><select id="url-provider">
+                  <option value="jsdelivr">jsDelivr（图床推荐）</option>
+                  <option value="github">GitHub Raw（直连）</option>
+                  <option value="cloudflare" hidden disabled>Cloudflare R2</option></select
+                ></span
+              ><button type="button" class="button secondary" id="copy-url">
+                <svg class="icon"><use href="#i-copy" /></svg>复制链接
+              </button>
+              <button type="button" class="button secondary" id="copy-markdown">
+                <svg class="icon"><use href="#i-copy" /></svg>复制 Markdown
+              </button>
+            </div>
+            <p class="field-help" id="delivery-help">
+              jsDelivr 有 CDN 缓存与 20 MB 单文件限制，适合公开图床；GitHub Raw
+              没有缓存、按原样返回文件，适合临时检查。两种链接都指向同一个已提交对象。
+            </p>
+            <p class="field-help" id="cloudflare-help" hidden>
+              Cloudflare 链接指向 R2 镜像；只有状态「已同步」且服务端核对存在的图片可以复制。
+              镜像失败不影响 GitHub 发布，可稍后重试。
+            </p>
+            <p id="cloudflare-status" class="field-help" role="status" hidden></p>
+            <button
+              type="button"
+              class="button subtle small-button"
+              id="cloudflare-sync"
+              data-mutation
+              hidden
+            >
+              <svg class="icon"><use href="#i-sync" /></svg>同步 Cloudflare
+            </button>
+            <input
+              id="delivery-url"
+              readonly
+              aria-label="图片公开链接"
+              hidden
+            />
+            <p id="delivery-note" class="field-help"></p>
+          </div>
+          <p class="field-help" id="delivery-unavailable">
+            本地或私有仓库不提供公开链接。
+          </p>
+          <div id="edit-error" class="notice error" role="alert" hidden></div>
+          <div class="preview-actions">
+            <button
+              type="button"
+              class="button danger"
+              id="remove-current"
+              data-mutation
+            >
+              <svg class="icon"><use href="#i-trash" /></svg>移除这张图片</button
+            ><button type="submit" class="button primary" data-mutation>
+              保存修改
+            </button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog
+      id="pending-dialog"
+      class="dialog pending-dialog"
+      aria-labelledby="pending-heading"
+    >
+      <div class="dialog-header">
+        <h2 id="pending-heading">
+          待发布的修改 <span id="pending-count"></span>
+        </h2>
+        <button
+          type="button"
+          class="icon-button"
+          data-close
+          aria-label="关闭待发布"
+        >
+          <svg class="icon"><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <form id="commit-form">
+        <div class="dialog-body">
+          <p class="muted intro">
+            这些修改只保存在本机。可逐张编辑图片信息；提交会按仓库发布整批修改。
+          </p>
+          <div id="publication-warning" class="notice warning" hidden></div>
+          <div id="pending-base" class="pending-base"></div>
+           <template id="publish-ring">
+             <svg class="publish-ring" viewBox="0 0 24 24" role="img" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+               <circle cx="12" cy="12" r="10" stroke="var(--line)" />
+               <circle class="ring-value" cx="12" cy="12" r="10" pathLength="100" stroke-dasharray="100" transform="rotate(-90 12 12)" />
+               <path class="ring-check" d="m7.5 12 3 3 6-6" />
+               <path class="ring-error" d="m9 9 6 6m0-6-6 6" />
+             </svg>
+           </template>
+           <div id="pending-progress-area" hidden>
+             <strong id="pending-phase" role="status"></strong>
+             <progress id="pending-progress" max="100" value="0" aria-label="发布进度"></progress>
+             <div id="pending-counts"></div>
+             <div id="pending-active"></div>
+             <span id="pending-elapsed"></span> · <span id="pending-eta"></span>
+           </div>
+          <div id="pending-list" class="pending-list"></div>
+          <div id="pending-member-results" class="member-results" hidden></div>
+          <label
+            >提交说明<textarea
+              id="commit-message"
+              rows="3"
+              required
+              placeholder="例如：把周末的照片归档"
+            ></textarea>
+          </label>
+          <div
+            id="pending-error"
+            class="notice error"
+            role="alert"
+            hidden
+          ></div>
+        </div>
+        <div class="dialog-footer">
+          <button
+            type="button"
+            class="text-button"
+            id="retry-pending"
+            data-mutation
+            hidden
+          >
+            重试失败成员
+          </button>
+          <button
+            type="button"
+            class="button danger"
+            id="reset-staged"
+            data-mutation
+          >
+            丢弃全部未发布修改</button
+          ><button
+            type="submit"
+            class="button primary"
+            id="commit-submit"
+            data-mutation
+          >
+            <svg class="icon"><use href="#i-branch" /></svg>提交并发布
+          </button>
+        </div>
+      </form>
+    </dialog>
+

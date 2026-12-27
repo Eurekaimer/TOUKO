@@ -1,0 +1,306 @@
+/* --- Controls ---------------------------------------------------------- */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 8px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+.button .icon {
+  width: 16px;
+  height: 16px;
+}
+.primary {
+  color: var(--page);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+.primary:hover:not(:disabled) {
+  background: #333;
+  border-color: #333;
+}
+.secondary {
+  color: var(--ink-secondary);
+  background: none;
+  border-color: var(--line-strong);
+}
+.secondary:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--ink-secondary);
+}
+.subtle {
+  padding: 8px 10px;
+  color: var(--ink-secondary);
+  font-weight: 400;
+}
+.subtle:hover:not(:disabled) {
+  color: var(--ink);
+  background: #eee;
+}
+.danger {
+  color: var(--sakura-strong);
+  background: none;
+  border-color: #ddc3d1;
+}
+.danger:hover:not(:disabled) {
+  background: var(--sakura-tint);
+  border-color: var(--sakura);
+}
+.danger:focus-visible {
+  outline-color: var(--sakura);
+}
+.solid-danger {
+  color: #fff;
+  background: var(--sakura-strong);
+  border-color: var(--sakura-strong);
+}
+.solid-danger:hover:not(:disabled) {
+  background: #6d3450;
+  border-color: #6d3450;
+}
+.solid-danger:focus-visible {
+  outline-color: var(--ink);
+}
+.text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  color: var(--coral-strong);
+  font-size: var(--fs-sm);
+  transition: color 120ms ease;
+}
+.text-button:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  color: var(--ink-secondary);
+  border-radius: var(--radius-control);
+  flex-shrink: 0;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.icon-button:hover {
+  color: var(--ink);
+  background: #eee;
+}
+#toggle-nav {
+  margin-left: -6px;
+}
+.small-button {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: var(--fs-xs);
+}
+.small-button .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.main-content {
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: var(--space-4) var(--space-5) 0;
+}
+.sidebar-section-label:has(+ .filter-panel .sidebar-hint),
+.sidebar-section-label:has(+ #library-nav:empty),
+.filter-panel:has(.sidebar-hint) {
+  display: none;
+}
+.repo-tools summary {
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  color: var(--ink-secondary);
+  padding: 6px 0;
+}
+.repo-tools-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 12px;
+  margin-top: 6px;
+  background: var(--mount);
+  border-radius: var(--radius-control);
+  overflow-wrap: anywhere;
+}
+.repo-tools-body > :is(span, p) {
+  flex-basis: 100%;
+}
+
+/* --- Section head + toolbar ------------------------------------------- */
+.gallery-section {
+  padding-top: var(--space-5);
+}
+.section-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.section-heading h2 {
+  margin: 0;
+  font-size: var(--fs-h2);
+  font-weight: 500;
+}
+.section-heading h2 > span {
+  margin-left: 12px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.section-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+.section-actions .subtle {
+  font-size: var(--fs-sm);
+}
+.gallery-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  margin: 18px 0 var(--space-5);
+}
+.search-field {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1 1 240px;
+  max-width: 420px;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  color: var(--muted);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  transition: border-color 140ms ease;
+}
+.search-field input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 0;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  outline: 0;
+  font-size: var(--fs-sm);
+}
+.search-field input::placeholder {
+  color: var(--muted);
+}
+.search-field:hover {
+  border-color: var(--ink-secondary);
+}
+.search-field:focus-within {
+  border-color: var(--coral);
+  outline: 1px solid var(--coral);
+  outline-offset: 0;
+}
+.search-field .icon {
+  width: 16px;
+  height: 16px;
+}
+.search-field kbd {
+  padding: 0 5px;
+  color: var(--muted);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-photo);
+  font-family: var(--font-ui);
+  font-size: var(--fs-micro);
+}
+.toolbar-selects {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+.select-field {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.toolbar-selects .select-field {
+  flex: 1 1 120px;
+  max-width: 220px;
+}
+.local-read-status {
+  margin: var(--space-4) 0 0;
+}
+/* A chevron drawn into the field keeps the platform arrow (and the dropdown
+ * itself) intact while removing the one element that made a select read as a
+ * web form widget rather than a filed label. */
+.select-field::after {
+  content: "";
+  position: absolute;
+  right: 11px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -4px;
+  border-right: 1.5px solid var(--ink-secondary);
+  border-bottom: 1.5px solid var(--ink-secondary);
+  border-radius: 1px;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+select {
+  width: 100%;
+  height: 38px;
+  max-width: 100%;
+  padding: 7px 30px 7px 11px;
+  color: var(--ink-secondary);
+  background-color: transparent;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  font-size: var(--fs-sm);
+  appearance: none;
+  transition: border-color 140ms ease;
+}
+select:hover {
+  border-color: var(--ink-secondary);
+}
+select:focus-visible {
+  border-color: var(--coral);
+  outline: 1px solid var(--coral);
+  outline-offset: 0;
+}
+input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--coral);
+}
+progress {
+  accent-color: var(--coral);
+}
+

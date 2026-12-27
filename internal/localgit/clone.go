@@ -7,7 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -224,7 +223,7 @@ func runCredentialedOutput(ctx context.Context, dir, token string, stdout io.Wri
 		progress = &gitProgressWriter{ctx: ctx}
 		cmd.Stderr = io.MultiWriter(stderr, progress)
 	}
-	if proxy, ok := ctx.Value(proxyKey{}).(networkProxy); ok {
+	if proxy, ok := ctx.Value(proxyKey{}).(networkProxy); ok && proxy.variable != "" {
 		cmd.Env = append(cmd.Env, proxy.variable+"="+proxy.value)
 	}
 	err := cmd.Run()
@@ -270,12 +269,22 @@ func validateRemote(remote string) error {
 	return nil
 }
 
-// validateBranch keeps a branch out of option position before it reaches git.
+// validateBranch enforces Git's ref-name rules without spawning check-ref-format.
+// It keeps a branch out of option position and out of refspec syntax before it
+// reaches git, and rejects the branch shorthand HEAD and @{...} expansions.
 func validateBranch(branch string) error {
-	if branch == "" || strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, "\x00\r\n ") {
+	if branch == "" || branch == "HEAD" || branch == "@" || strings.HasPrefix(branch, "-") || strings.HasSuffix(branch, ".") || strings.Contains(branch, "..") || strings.Contains(branch, "@{") {
 		return fmt.Errorf("invalid branch %q", branch)
+	}
+	for _, c := range branch {
+		if c <= 32 || c == 127 || strings.ContainsRune("~^:?*[\\", c) {
+			return fmt.Errorf("invalid branch %q", branch)
+		}
+	}
+	for _, part := range strings.Split(branch, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return fmt.Errorf("invalid branch %q", branch)
+		}
 	}
 	return nil
 }
-
-var _ = exec.ExitError{}

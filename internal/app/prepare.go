@@ -491,7 +491,7 @@ func (s *Service) installPrepared(ctx context.Context, st, next index.State, inp
 			return nil, err
 		}
 	}
-	if err := s.Store.Save(ctx, next); err != nil {
+	if err := s.Store.SaveWorkspace(ctx, next); err != nil {
 		return nil, err
 	}
 	success = true

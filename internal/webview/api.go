@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/Eurekaimer/TOUKO/internal/app"
+	"github.com/Eurekaimer/TOUKO/internal/buildinfo"
 	"github.com/Eurekaimer/TOUKO/internal/delivery"
 	"github.com/Eurekaimer/TOUKO/internal/domain"
 	"github.com/Eurekaimer/TOUKO/internal/github"
@@ -379,7 +380,7 @@ func (s *Server) state(ctx context.Context) (any, error) {
 		publication = map[string]any{"base_head": st.Publication.BaseHead, "candidate_head": st.Publication.CandidateHead, "candidate_tree": st.Publication.CandidateTree}
 	}
 	available, clonePath := s.CloneStatus(ctx)
-	result := map[string]any{"csrf": s.csrf, "location": location, "initialized": st.Manifest != nil, "head": st.Head, "base_head": st.BaseHead, "assets": assets, "changes": changes, "publication": publication, "auth": s.authenticationState(), "local_read": map[string]any{"available": available, "path": clonePath}, "workspace": s.workspaceID}
+	result := map[string]any{"csrf": s.csrf, "location": location, "initialized": st.Manifest != nil, "head": st.Head, "base_head": st.BaseHead, "assets": assets, "changes": changes, "publication": publication, "auth": s.authenticationState(), "local_read": map[string]any{"available": available, "path": clonePath}, "workspace": s.workspaceID, "version": buildinfo.Version, "commit": buildinfo.Commit}
 	// Derive the optional mirror status from this exact ReadView; disabled or
 	// unconfigured workspaces must not gain a new JSON key.
 	if cloudflare := s.service.CloudflareStatus(ctx, st, assets); cloudflare != nil {

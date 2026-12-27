@@ -1,0 +1,275 @@
+/* ── Unified library and clipboard paste ──────────────────────────────────
+ * These controls reuse the existing ledger vocabulary: hairlines instead of
+ * boxes, the kraft slip for unpublished state, and the cobalt accent only for
+ * the one action that continues a flow. */
+.library-repos {
+  display: grid;
+  gap: 2px;
+  max-height: 240px;
+  margin: var(--space-3) 0;
+  padding: var(--space-2) 0;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.library-repo-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(120px, 40%);
+  align-items: center;
+  gap: var(--space-3);
+  padding: 6px 0;
+  font-size: var(--fs-sm);
+}
+.library-repo-row label {
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.library-repo-row select {
+  width: 100%;
+  min-width: 0;
+}
+.upload-paste-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-4);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+.upload-paste-row .field-help {
+  flex: 1 1 16em;
+  margin: 0;
+}
+.member-status,
+.operation-panel {
+  display: grid;
+  gap: 6px;
+  margin-bottom: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sheet);
+  background: var(--kraft-tint);
+  font-size: var(--fs-sm);
+}
+.member-status-row,
+.member-result {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px var(--space-3);
+}
+.member-result.error strong {
+  color: var(--sakura-strong);
+}
+.member-results {
+  display: grid;
+  gap: 4px;
+  margin-top: var(--space-3);
+  font-size: var(--fs-xs);
+}
+.operation-panel .member-results {
+  margin: 0 0 var(--space-3);
+}
+.card-tag.source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+.card-tag.source .icon {
+  width: 11px;
+  height: 11px;
+}
+
+/* A label that follows the pointer while a card copy runs, then reports the
+ * outcome where the user is already looking. It never takes input. */
+.cursor-hint {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 60;
+  max-width: 20em;
+  padding: 5px 10px;
+  color: var(--ink);
+  background: var(--page);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-slip);
+  box-shadow: 0 2px 10px #0002;
+  font-size: var(--fs-micro);
+  line-height: 1.5;
+  pointer-events: none;
+  white-space: normal;
+}
+.cursor-hint.pending {
+  color: var(--muted);
+}
+.cursor-hint.done {
+  color: var(--kraft);
+  border-color: var(--kraft-board);
+  background: var(--kraft-tint);
+}
+.cursor-hint.error {
+  color: var(--sakura-strong);
+  border-color: var(--sakura-strong);
+}
+
+/* Sidebar workspace tree: solid rules, no boxed cards or ASCII branches. */
+.workspace-list {
+  display: grid;
+  gap: 1px;
+  font-size: var(--fs-sm);
+}
+.workspace-list .library-entry {
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.workspace-list .library-entry + .library-entry {
+  margin-top: var(--space-2);
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-2);
+}
+.workspace-list .workspace-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 4px 7px;
+  color: var(--ink-secondary);
+  border: 0;
+  border-radius: var(--radius-control);
+  font-size: var(--fs-sm);
+}
+.workspace-list .workspace-link:hover {
+  color: var(--ink);
+  background: #eee;
+}
+.workspace-list .workspace-link[aria-current="page"] {
+  color: var(--ink);
+  background: #e8e8e8;
+}
+.workspace-list .library-members {
+  display: grid;
+  gap: 1px;
+  margin: 2px 0 4px 9px;
+  padding-left: 15px;
+  border-left: 1px solid var(--line-strong);
+  font-size: var(--fs-xs);
+}
+.workspace-list .library-members .workspace-link {
+  position: relative;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  min-height: 28px;
+  padding: 3px 6px 3px 0;
+  border: 0;
+  font-size: var(--fs-xs);
+}
+.workspace-list .library-members .workspace-link.member::before {
+  content: "";
+  position: absolute;
+  left: -15px;
+  top: 50%;
+  width: 11px;
+  border-top: 1px solid var(--line-strong);
+}
+.workspace-list .library-members .workspace-link.member:hover {
+  background: #eee;
+}
+
+.dialog .display-setting input[type="range"] {
+  padding: 0;
+  border: 0;
+  accent-color: var(--coral);
+}
+.display-setting > span {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.display-setting output {
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Filter disclosure and paging ------------------------------------- */
+.sidebar-section-label .filter-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 22px;
+  color: inherit;
+  font-size: inherit;
+  text-align: left;
+}
+.sidebar-section-label .filter-toggle:hover {
+  color: var(--ink);
+}
+.filter-toggle-mark {
+  width: 7px;
+  height: 7px;
+  margin-right: 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+  transition: transform 120ms ease;
+}
+.filter-toggle[aria-expanded="false"] .filter-toggle-mark {
+  transform: rotate(-45deg);
+}
+.filter-panel {
+  display: grid;
+  gap: 2px;
+}
+.filter-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+.filter-page-button {
+  padding: 2px 4px;
+  color: var(--coral-strong);
+  font-size: var(--fs-micro);
+  border-radius: 4px;
+}
+.filter-page-button:hover:not(:disabled) {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.filter-page-status {
+  color: var(--muted);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sidebar-settings {
+  width: 100%;
+  margin-top: 0;
+  color: var(--ink);
+  font-size: 0.9375rem;
+  font-weight: 500;
+}
+.sidebar-settings .icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* Settings styles live in settings.css. */
+
+@media (max-width: 360px) {
+  .topbar #open-upload .icon,
+  .topbar #open-publish .icon {
+    display: none;
+  }
+}

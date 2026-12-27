@@ -11,9 +11,11 @@ import (
 	_ "image/png"
 	"io"
 	"os"
+	"sync"
 
 	"github.com/Eurekaimer/TOUKO/internal/domain"
 	"github.com/gen2brain/webp"
+	"golang.org/x/sync/semaphore"
 )
 
 const MaxBytes int64 = 100_000_000
@@ -24,6 +26,23 @@ const DefaultWebPQuality = 85
 // MaxConvertPixels bounds the decoded image used for an opt-in WebP conversion.
 // Decoding is the expensive step; a 50-megapixel RGBA frame is already 200 MB.
 const MaxConvertPixels int64 = 50_000_000
+
+// Limit live frames across estimates, uploads and thumbnails, not per HTTP
+// request. Four ordinary frames can overlap; large ones run alone. This is a
+// pixel budget, not a byte limit on codec scratch space or native allocations.
+const decodeBudget = 16_000_000
+
+var decodeSlots = semaphore.NewWeighted(decodeBudget)
+
+// AcquireDecode reserves capacity for a validated image header. Call release
+// after encoding, when the decoded pixels are no longer needed.
+func AcquireDecode(ctx context.Context, cfg stdimage.Config) (release func(), err error) {
+	weight := min(int64(decodeBudget), max(decodeBudget/4, int64(cfg.Width)*int64(cfg.Height)))
+	if err := decodeSlots.Acquire(ctx, weight); err != nil {
+		return nil, err
+	}
+	return func() { decodeSlots.Release(weight) }, nil
+}
 
 type Result struct {
 	Object   domain.ContentObject
@@ -44,6 +63,9 @@ type Options struct {
 	ComputeHash bool
 	// SkipSync is for disposable files or callers that sync at installation.
 	SkipSync bool
+	// SkipDirSetup is for batch callers that already created and secured tempDir
+	// with PrepareDir. Single calls let prepare create it.
+	SkipDirSetup bool
 	// SourceHash optionally supplies the SHA-256 already computed while
 	// writing an immutable input to IngestFileWithOptions.
 	SourceHash *[sha256.Size]byte
@@ -53,6 +75,18 @@ type Options struct {
 // all failures remove it. Source remains owned by the caller.
 func Ingest(ctx context.Context, source io.Reader, tempDir string) (Result, error) {
 	return IngestWithOptions(ctx, source, tempDir, Options{})
+}
+
+// PrepareDir creates and secures the directory used for ingest temporaries.
+// A batch may call it once and pass Options.SkipDirSetup to every ingest.
+func PrepareDir(tempDir string) error {
+	if err := os.MkdirAll(tempDir, 0700); err != nil {
+		return fmt.Errorf("create ingest directory: %w", err)
+	}
+	if err := os.Chmod(tempDir, 0700); err != nil {
+		return fmt.Errorf("secure ingest directory: %w", err)
+	}
+	return nil
 }
 
 func (opts *Options) prepare(ctx context.Context, tempDir string) error {
@@ -65,13 +99,10 @@ func (opts *Options) prepare(ctx context.Context, tempDir string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(tempDir, 0700); err != nil {
-		return fmt.Errorf("create ingest directory: %w", err)
+	if opts.SkipDirSetup {
+		return nil
 	}
-	if err := os.Chmod(tempDir, 0700); err != nil {
-		return fmt.Errorf("secure ingest directory: %w", err)
-	}
-	return nil
+	return PrepareDir(tempDir)
 }
 
 func IngestWithOptions(ctx context.Context, source io.Reader, tempDir string, opts Options) (Result, error) {
@@ -100,7 +131,7 @@ func IngestWithOptions(ctx context.Context, source io.Reader, tempDir string, op
 	if digest != nil {
 		writer = io.MultiWriter(file, digest)
 	}
-	size, err := io.Copy(writer, io.LimitReader(contextReader{ctx, source}, MaxBytes+1))
+	size, err := copyLimited(ctx, writer, source, MaxBytes+1)
 	if err != nil {
 		return Result{}, fmt.Errorf("stream image: %w", err)
 	}
@@ -185,7 +216,12 @@ func ingestFile(ctx context.Context, file *os.File, size int64, tempDir string, 
 		if int64(config.Width)*int64(config.Height) > MaxConvertPixels {
 			return Result{}, fmt.Errorf("image is too large to convert (%d×%d; limit %d pixels); upload without WebP conversion", config.Width, config.Height, MaxConvertPixels)
 		}
+		release, err := AcquireDecode(ctx, config)
+		if err != nil {
+			return Result{}, err
+		}
 		converted, err := convertToWebP(ctx, io.NewSectionReader(file, 0, size), tempDir, opts)
+		release()
 		if err != nil {
 			return Result{}, err
 		}
@@ -274,6 +310,50 @@ func convertToWebP(ctx context.Context, source io.Reader, tempDir string, opts O
 	}
 	keep = true
 	return Result{Object: object, TempPath: outputPath}, nil
+}
+
+var copyBufPool = sync.Pool{New: func() any {
+	buf := make([]byte, 32<<10)
+	return &buf
+}}
+
+// copyLimited is io.Copy with a bounded byte count, cancellation between
+// reads, and one pooled buffer instead of a fresh 32 KiB allocation per file.
+func copyLimited(ctx context.Context, dst io.Writer, src io.Reader, limit int64) (int64, error) {
+	bufp := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bufp)
+	buf := *bufp
+	var written int64
+	for written < limit {
+		if err := ctx.Err(); err != nil {
+			return written, err
+		}
+		want := len(buf)
+		if remaining := limit - written; int64(want) > remaining {
+			want = int(remaining)
+		}
+		n, readErr := src.Read(buf[:want])
+		if n > 0 {
+			wn, writeErr := dst.Write(buf[:n])
+			written += int64(wn)
+			if writeErr != nil {
+				return written, writeErr
+			}
+			if wn != n {
+				return written, io.ErrShortWrite
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return written, err
+		}
+		if readErr != nil {
+			if readErr == io.EOF {
+				return written, nil
+			}
+			return written, readErr
+		}
+	}
+	return written, nil
 }
 
 type contextReader struct {

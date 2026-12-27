@@ -25,19 +25,33 @@ import (
 
 const thumbSide = 480
 
-// Local SSD reads of ordinary gallery images (<2 MiB, or <4 MiB for already
-// compressed WebP) finish in a few milliseconds with zero CPU, whereas WASM
-// WebP transcoding costs ~0.5-1.5s per image. Only thumbnail genuinely huge
-// assets so local browsing stays instantaneous.
+// A gallery card only displays a few hundred pixels, while WebKit retains the
+// full decoded pixels of every mounted <img>. A multi-megapixel original can
+// therefore cost tens of MiB per visible card. Native libwebp encodes a 480 px
+// thumbnail in a few milliseconds, whereas the pure-Go WASM fallback costs
+// ~0.1-1.5 s per image, so lower the pixel threshold only when the native
+// encoder is available and keep the old file-size/side thresholds otherwise.
 var (
 	thumbnailMinBytes     int64 = 2 << 20
 	thumbnailWebPMinBytes int64 = 4 << 20
 	thumbnailMinSide            = 1600
+	thumbnailMinPixels    int64 = func() int64 {
+		if webp.Dynamic() == nil {
+			return 1_000_000
+		}
+		return 4_000_000
+	}()
 )
 
 func (snap *imageSnapshot) canThumbnail() bool {
 	o := snap.asset.Object
-	if o.MIME == "image/gif" || max(o.Width, o.Height) <= thumbnailMinSide {
+	if o.MIME == "image/gif" || o.Width <= 0 || o.Height <= 0 || max(o.Width, o.Height) <= thumbSide {
+		return false
+	}
+	if int64(o.Width)*int64(o.Height) >= thumbnailMinPixels {
+		return true
+	}
+	if max(o.Width, o.Height) <= thumbnailMinSide {
 		return false
 	}
 	if o.MIME == "image/webp" {
@@ -47,7 +61,9 @@ func (snap *imageSnapshot) canThumbnail() bool {
 }
 
 // Bound peak decoder memory across workspaces as well as deduplicating each key.
-var thumbnailSlots = make(chan struct{}, max(2, min(4, runtime.NumCPU())))
+// Two large decodes already overlap disk and encode work while keeping the
+// worst-case decoder footprint predictable on machines with many cores.
+var thumbnailSlots = make(chan struct{}, max(1, min(2, runtime.NumCPU())))
 
 type thumbnailFlights struct {
 	mu       sync.Mutex
@@ -153,6 +169,9 @@ func (s *Server) buildThumbnail(ctx context.Context, path string, snap *imageSna
 	if snap.file == nil {
 		defer source.Close()
 	}
+	if snap.asset.Object.Size <= 0 || snap.asset.Object.Size > galleryimage.MaxBytes {
+		return nil, 0, nil
+	}
 	data := make([]byte, snap.asset.Object.Size)
 	if _, err := io.ReadFull(contextReader{ctx, source}, data); err != nil {
 		if snap.file != nil {
@@ -167,7 +186,7 @@ func (s *Server) buildThumbnail(ctx context.Context, path string, snap *imageSna
 		return nil, 0, data
 	}
 	file, size := cachedThumbnail(path)
-	return file, size, data
+	return file, size, nil
 }
 
 func encodeThumbnail(ctx context.Context, data []byte, out io.Writer) error {
@@ -176,6 +195,11 @@ func encodeThumbnail(ctx context.Context, data []byte, out io.Writer) error {
 	if err != nil || format == "gif" || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width) > galleryimage.MaxConvertPixels/int64(cfg.Height) {
 		return errors.New("unsupported thumbnail dimensions or format")
 	}
+	release, err := galleryimage.AcquireDecode(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer release()
 	decoded, _, err := image.Decode(contextReader{ctx, bytes.NewReader(data)})
 	if err != nil {
 		return err

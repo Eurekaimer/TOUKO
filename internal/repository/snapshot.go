@@ -107,105 +107,131 @@ func readSnapshot(ctx context.Context, r Reader, head domain.RepositoryHead, bas
 			return s, err
 		}
 	}
-	descriptions := make(map[domain.ObjectHash]domain.ContentObject)
-	pathDescriptions := make(map[string]domain.ContentObject)
+	validator := assetValidator{
+		snapshot: &s, entries: entries,
+		hashes: make(map[domain.ObjectHash]domain.ContentObject),
+		paths:  make(map[string]domain.ContentObject),
+	}
 	var metadata []GitEntry
 	for _, entry := range s.Entries {
-		if strings.HasPrefix(entry.Path, ".touko/assets/") {
-			metadata = append(metadata, entry)
+		if !strings.HasPrefix(entry.Path, ".touko/assets/") {
+			continue
 		}
-	}
-	for start := 0; start < len(metadata); start += 8 {
 		if err := ctx.Err(); err != nil {
 			return s, err
 		}
-		end := min(start+8, len(metadata))
-		type loaded struct {
-			data   []byte
-			asset  domain.Asset
-			reused bool
-			err    error
-		}
-		results := make([]loaded, end-start)
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		stopped := false
-		for i, entry := range metadata[start:end] {
-			mu.Lock()
-			if stopped {
-				mu.Unlock()
-				break
+		if asset, ok := baseAssets[entry.Path]; ok && baseEntries[entry.Path] == entry {
+			if err := validator.add(asset); err != nil {
+				return s, err
 			}
+			continue
+		}
+		if entry.Type != "blob" || entry.Mode != "100644" || entry.Size < 0 || entry.Size > MaxMetadataBytes {
+			return s, corrupt(fmt.Errorf("invalid metadata entry %s", entry.Path))
+		}
+		metadata = append(metadata, entry)
+	}
+	err = loadAssets(ctx, r, metadata, validator)
+	return s, err
+}
+
+type assetValidator struct {
+	snapshot *Snapshot
+	entries  map[string]GitEntry
+	hashes   map[domain.ObjectHash]domain.ContentObject
+	paths    map[string]domain.ContentObject
+}
+
+func (v assetValidator) decode(entry GitEntry, data []byte) error {
+	a, err := DecodeAsset(data, strings.TrimPrefix(entry.Path, ".touko/assets/"))
+	if err != nil {
+		return err
+	}
+	return v.add(a)
+}
+
+func (v assetValidator) add(a domain.Asset) error {
+	if v.snapshot.Manifest.FormatVersion == 1 && a.Path != "" {
+		return corrupt(fmt.Errorf("explicit asset path requires repository format v2"))
+	}
+	if _, ok := v.snapshot.Assets[a.ID]; ok {
+		return corrupt(fmt.Errorf("duplicate asset %s", a.ID))
+	}
+	if a.Object.HasHash() {
+		if previous, ok := v.hashes[a.Object.Hash]; ok && previous != a.Object {
+			return corrupt(fmt.Errorf("contradictory object description %s", a.Object.Hash))
+		}
+		v.hashes[a.Object.Hash] = a.Object
+	}
+	objectPath := ObjectPath(a)
+	if previous, ok := v.paths[objectPath]; ok && (!a.Object.HasHash() || previous != a.Object) {
+		return corrupt(fmt.Errorf("contradictory object descriptions for path %s", objectPath))
+	}
+	v.paths[objectPath] = a.Object
+	e, ok := v.entries[objectPath]
+	if !ok || e.Type != "blob" || (e.Mode != "100644" && e.Mode != "100755") || e.Size != a.Object.Size {
+		return corrupt(fmt.Errorf("missing or invalid referenced object %s", objectPath))
+	}
+	v.snapshot.Assets[a.ID] = a
+	return nil
+}
+
+// A batch reader delivers exactly entry.Size bytes per blob, in order.
+// The callback must consume the bounded stream before returning success.
+type blobBatchReader interface {
+	ReadBlobs(context.Context, []GitEntry, func(GitEntry, io.Reader) error) error
+}
+
+func loadAssets(ctx context.Context, r Reader, metadata []GitEntry, validator assetValidator) error {
+	if batch, ok := r.(blobBatchReader); ok {
+		var buf []byte
+		return batch.ReadBlobs(ctx, metadata, func(entry GitEntry, body io.Reader) error {
+			if int64(cap(buf)) < entry.Size {
+				buf = make([]byte, entry.Size)
+			}
+			data := buf[:entry.Size]
+			if _, err := io.ReadFull(body, data); err != nil {
+				return err
+			}
+			return validator.decode(entry, data)
+		})
+	}
+	// Remote readers still overlap up to eight round trips, but validate
+	// in tree order and discard each group before starting the next.
+	for len(metadata) > 0 {
+		group := metadata[:min(8, len(metadata))]
+		if err := loadAssetGroup(ctx, r, group, validator); err != nil {
+			return err
+		}
+		metadata = metadata[len(group):]
+	}
+	return nil
+}
+
+func loadAssetGroup(ctx context.Context, r Reader, group []GitEntry, validator assetValidator) error {
+	type result struct {
+		data []byte
+		err  error
+	}
+	results := make([]result, len(group))
+	var wg sync.WaitGroup
+	for i, entry := range group {
+		wg.Go(func() {
 			if err := ctx.Err(); err != nil {
 				results[i].err = err
-				stopped = true
-				mu.Unlock()
-				break
+				return
 			}
-			if entry.Type == "tree" {
-				results[i].err = corrupt(fmt.Errorf("nested metadata directory %s", entry.Path))
-				stopped = true
-				mu.Unlock()
-				continue
-			}
-			if previous, ok := baseEntries[entry.Path]; ok && previous == entry {
-				if asset, ok := baseAssets[entry.Path]; ok {
-					results[i].asset, results[i].reused = asset, true
-					mu.Unlock()
-					continue
-				}
-			}
-			wg.Add(1)
-			go func(i int, entry GitEntry) {
-				defer wg.Done()
-				results[i].data, results[i].err = readMetadata(ctx, r, entry, MaxMetadataBytes)
-				if results[i].err != nil {
-					mu.Lock()
-					stopped = true
-					mu.Unlock()
-				}
-			}(i, entry)
-			mu.Unlock()
+			results[i].data, results[i].err = readMetadata(ctx, r, entry, MaxMetadataBytes)
+		})
+	}
+	wg.Wait()
+	for i, result := range results {
+		if result.err != nil {
+			return result.err
 		}
-		wg.Wait()
-		for i, entry := range metadata[start:end] {
-			result := results[i]
-			if result.err != nil {
-				return s, result.err
-			}
-			a := result.asset
-			if !result.reused {
-				var err error
-				a, err = DecodeAsset(result.data, strings.TrimPrefix(entry.Path, ".touko/assets/"))
-				if err != nil {
-					return s, err
-				}
-			}
-			if s.Manifest.FormatVersion == 1 && a.Path != "" {
-				return s, corrupt(fmt.Errorf("explicit asset path requires repository format v2"))
-			}
-			if _, ok := s.Assets[a.ID]; ok {
-				return s, corrupt(fmt.Errorf("duplicate asset %s", a.ID))
-			}
-			if a.Object.HasHash() {
-				if previous, ok := descriptions[a.Object.Hash]; ok && previous != a.Object {
-					return s, corrupt(fmt.Errorf("contradictory object description %s", a.Object.Hash))
-				}
-				descriptions[a.Object.Hash] = a.Object
-			}
-			objectPath := ObjectPath(a)
-			if previous, ok := pathDescriptions[objectPath]; ok {
-				if !a.Object.HasHash() || previous != a.Object {
-					return s, corrupt(fmt.Errorf("contradictory object descriptions for path %s", objectPath))
-				}
-			}
-			pathDescriptions[objectPath] = a.Object
-			e, ok := entries[objectPath]
-			if !ok || e.Type != "blob" || (e.Mode != "100644" && e.Mode != "100755") || e.Size != a.Object.Size {
-				return s, corrupt(fmt.Errorf("missing or invalid referenced object %s", objectPath))
-			}
-			s.Assets[a.ID] = a
+		if err := validator.decode(group[i], result.data); err != nil {
+			return err
 		}
 	}
-	return s, nil
+	return nil
 }

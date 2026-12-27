@@ -1,16 +1,8 @@
 #!/usr/bin/env python3
 """Derive every TOUKO icon from the preferred square logo artwork.
 
-The preferred logo is already a 1254x1254 illustration. It is resized as a
-whole so the desktop icon, favicon and tab icon all use the same drawing; the
-old head-only crop of the alternate artwork is intentionally retired.
-
-Run from the repository root, with Pillow installed:
-
-    python3 packaging/make-icons.py
-
-The source logo is the author's own file and stays out of the repository; only
-the derived PNGs and the embedded favicon data are committed.
+Resize the complete square line drawing so all surfaces use the same mark.
+Run `python3 packaging/make-icons.py` from the project root with Pillow installed.
 """
 
 import re

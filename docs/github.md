@@ -1,6 +1,6 @@
 # GitHub 接入
 
-浏览器图库的完整准备与验收步骤见 [Webview 教程](webview.md)。桌面与网页均可在“连接 / 切换仓库”中发起浏览器授权，复用 GitHub CLI（`gh`）管理的凭据，不要求用户输入命令。以下 CLI 命令仍可独立核对网页发布结果。构建要求以 `go.mod` 为准，当前为 Go 1.27.1；Git 需支持 SHA-1 repository 与 `show-ref --exists`。
+浏览器图库的完整准备与验收步骤见 [Webview 教程](webview.md)。桌面与网页均可在“连接 / 切换仓库”中发起浏览器授权，复用 GitHub CLI（`gh`）管理的凭据，不要求用户输入命令。以下 CLI 命令仍可独立核对网页发布结果。构建要求以 `go.mod` 为准，当前为 Go 1.27.3；Git 需支持 SHA-1 repository 与 `show-ref --exists`。
 
 ## 准备专用 gallery
 
@@ -34,7 +34,7 @@ ID=$(/tmp/touko add logo/touko-logo.png --namespace blog --tag demo --output id)
 /tmp/touko verify
 ```
 
-如果没有用户 logo，使用 `examples/images/red.png`。`repo list` 完整分页列出可访问仓库，含默认分支、private、can_push；只读仓库不能发布。`repo use` 从 GitHub 获取 default branch 与 private 状态，可显式 `--branch BRANCH`。选择仓库不写远端；`repo init` 只增加 TOUKO manifest，保留 README 等文件，合法已有 manifest 幂等。
+不想发布项目头像时，改用 `examples/images/red.png`。`repo list` 完整分页列出可访问仓库，含默认分支、private、can_push；只读仓库不能发布。`repo use` 从 GitHub 获取 default branch 与 private 状态，可显式 `--branch BRANCH`。选择仓库不写远端；`repo init` 只增加 TOUKO manifest，保留 README 等文件，合法已有 manifest 幂等。
 
 ### 网页选择、多仓库与本地读取
 
@@ -77,6 +77,8 @@ LEGACY_STATE="$HOME/.local/share/touko-picgo"
 
 ## 一键真实验收脚本
 
+**请区分三种耗时**：暂存完成、镜像对象写入、GitHub 分支更新。启用 R2 优先发布后，复制链接不代表后台归档已完成；若 GitHub 已提交但镜像失败，用 `touko cloudflare sync` 补齐，不要重复提交。公开仓库只用 Raw/jsDelivr 时不需要 R2。离线[基准](benchmark.md)不验证公网 CDN 缓存、代理、限流或凭据；`scripts/benchmark-upload.py` 会在远端创建分支、提交并可能写入 R2，不是只读探测。
+
 **这是单独的示例 live 脚本，不是应用认证入口。** 应用 CLI/Web 可复用 gh，但既有 `examples/github-acceptance.sh` 显式检查 `GITHUB_TOKEN`，运行它仍须按下列步骤提供该环境变量；本轮没有修改脚本。
 
 ### 第 1 步：建专用仓库
@@ -114,7 +116,7 @@ bash examples/github-acceptance.sh "$TOUKO_ACCEPT_REPO"
 unset GITHUB_TOKEN TOUKO_ACCEPT_REPO
 ```
 
-默认只上传 `examples/images/` 里三张自生成样例。若你**希望**把你本机的 `logo/touko-logo.png` 也一起发布到该仓库（公开仓库即对所有人可见），在运行前加上：
+默认只上传 `examples/images/` 里的三张自生成样例。如需一并发布项目头像 `logo/touko-logo.png`（公开仓库即对所有人可见），在运行前加上：
 
 ```bash
 export TOUKO_ACCEPT_INCLUDE_LOGO=1

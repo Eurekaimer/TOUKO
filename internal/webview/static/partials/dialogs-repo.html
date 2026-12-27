@@ -1,0 +1,215 @@
+    <dialog
+      id="repo-dialog"
+      class="dialog repo-dialog"
+      aria-labelledby="repo-heading"
+    >
+      <div class="dialog-header">
+        <h2 id="repo-heading">连接你的仓库</h2>
+        <button
+          type="button"
+          class="icon-button"
+          data-close
+          aria-label="关闭仓库连接"
+        >
+          <svg class="icon"><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <form id="repo-form">
+        <div class="dialog-body">
+          <p class="muted intro">
+            选择图片的存放位置，连接后即可浏览、暂存和发布。<span class="help-tip" tabindex="0" role="img" aria-label="仓库与凭据说明" title="图片和元数据保存在你自己的 Git 仓库中。TOUKO 只管理工作区；GitHub 登录由本机 GitHub CLI 完成，网页不接收或保存访问 token。">?</span>
+          </p>
+          <div id="repo-progress" class="notice operation-progress" role="status" aria-live="polite" hidden></div>
+          <details id="repo-workspace" class="workspace-picker" hidden>
+            <summary>切换已连接的工作区 <span class="help-tip" tabindex="0" role="img" aria-label="切换工作区说明" title="每个仓库或分支使用独立工作区，索引、待发布修改和发布日志互不混用。切换不会丢失原有修改。">?</span></summary>
+            <div id="workspace-links" class="workspace-links"></div>
+          </details>
+          <label
+            >仓库类型<span class="select-field"
+              ><select id="repo-type">
+                <option value="local-create">本地仓库（新建）</option>
+                <option value="local-use">本地仓库（已有）</option>
+                <option value="github">GitHub 仓库</option>
+              </select></span
+            ></label
+          >
+          <div id="local-fields">
+            <label
+              >本地仓库绝对路径<input
+                id="repo-path"
+                placeholder="/home/you/Pictures/gallery.git"
+                autocomplete="off"
+              /><small id="local-path-help"
+                >目录不存在或为空即可创建。</small
+              ></label>
+            <label
+              >分支<input
+                id="repo-branch"
+                placeholder="main"
+                autocomplete="off"
+            /></label>
+          </div>
+          <div id="github-fields" hidden>
+            <div id="single-repo-fields">
+              <label id="repo-choices-label" for="repo-choices"
+                ><span class="label-with-help"
+                  >GitHub 仓库
+                  <span
+                    class="help-tip"
+                    tabindex="0"
+                    role="img"
+                    aria-label="选择 GitHub 仓库说明"
+                    title="读取当前 GitHub 账号可访问的仓库。只读仓库可以浏览，但不能发布。"
+                    >?</span
+                  ></span
+                ></label
+              >
+              <span class="select-field">
+                <select id="repo-choices" aria-describedby="repo-choice-help" required disabled>
+                  <option value="">尚未读取仓库</option>
+                </select>
+              </span>
+              <p id="repo-choice-help" class="field-help" role="status">正在读取仓库…</p>
+              <label for="repo-branches"
+                ><span class="label-with-help"
+                  >分支
+                  <span
+                    class="help-tip"
+                    tabindex="0"
+                    role="img"
+                    aria-label="分支选择说明"
+                    title="选择仓库后读取全部分支并优先使用默认分支。受保护分支仍可选择，但发布须遵守仓库规则。"
+                    >?</span
+                  ></span
+                ></label
+              >
+              <span class="select-field">
+                <select id="repo-branches" aria-describedby="repo-branch-help" required disabled>
+                  <option value="">请先选择仓库</option>
+                </select>
+              </span>
+              <p id="repo-branch-help" class="field-help" role="status">请先选择仓库</p>
+              <p id="repo-write-warning" class="field-help auth-warning" role="status" hidden>
+                当前仓库只读，连接后不能发布；请切换有写入权限的账号或联系管理员。
+              </p>
+            </div>
+            <details id="repo-advanced" class="repo-advanced">
+              <summary>多仓库图库（可选）</summary>
+              <label id="repo-mode-field"
+                ><span class="label-with-help"
+                  >使用方式
+                  <span
+                    class="help-tip"
+                    tabindex="0"
+                    role="img"
+                    aria-label="多仓库图库说明"
+                    title="统一图库把多个仓库合并成一个浏览与上传入口，但每个仓库仍使用自己的工作区、暂存和发布日志。已有仓库不会重复添加。"
+                    >?</span
+                  ></span
+                >
+                <span class="select-field"
+                  ><select id="repo-mode">
+                    <option value="single">只打开所选仓库</option>
+                    <option value="library">新建统一图库</option>
+                    <option value="add">加入当前图库</option>
+                  </select></span
+                >
+              </label>
+              <div id="library-fields" hidden>
+                <label id="library-name-field"
+                  ><span class="label-with-help"
+                    >图库名称
+                    <span
+                      class="help-tip"
+                      tabindex="0"
+                      role="img"
+                      aria-label="图库名称说明"
+                      title="名称只保存在本机；创建后成员顺序固定，可继续手动连接更多仓库。"
+                      >?</span
+                    ></span
+                  >
+                  <input
+                    id="library-name"
+                    placeholder="例如：我的图床"
+                    maxlength="120"
+                    autocomplete="off"
+                  /></label>
+                <div
+                  id="library-repos"
+                  class="library-repos"
+                  aria-label="选择图库成员仓库"
+                ></div>
+                <p class="field-help">勾选仓库并为每个成员选择分支。连接不会自动提交或新建远端仓库。</p>
+              </div>
+            </details>
+          </div>
+          <section id="repo-auth" class="repo-auth" aria-labelledby="repo-auth-label" hidden>
+            <div class="repo-auth-head">
+              <strong id="repo-auth-label"
+                >GitHub 登录
+                <span
+                  class="help-tip"
+                  tabindex="0"
+                  role="img"
+                  aria-label="GitHub 登录说明"
+                  title="TOUKO 调用本机 GitHub CLI 发起授权，并打开 GitHub 官方设备授权页。网页只显示一次性验证码和官方授权地址，不接收也不保存访问 token。已有 gh 登录可直接复用；切换账号时点击「在浏览器登录 GitHub」。"
+                  >?</span
+                ></strong
+              >
+              <span id="auth-status" role="status">尚未检查凭据</span>
+            </div>
+            <div id="auth-panel" class="auth-panel">
+              <div id="auth-env-block" class="auth-note" role="alert" hidden>
+                <strong id="auth-env-source"></strong>
+                <span id="auth-env-message"></span>
+              </div>
+              <div id="auth-login-state" class="auth-login-state" hidden>
+                <p id="auth-login-message" class="auth-login-message" role="status"></p>
+                <div id="auth-device-box" class="auth-device" hidden>
+                  <span class="auth-field-label">一次性验证码</span>
+                  <code id="auth-user-code" class="auth-code" tabindex="0"></code>
+                  <button type="button" id="auth-copy-code" class="button secondary auth-small">
+                    复制验证码
+                  </button>
+                </div>
+                <div id="auth-url-box" class="auth-url" hidden>
+                  <span class="auth-field-label">授权地址</span>
+                  <code id="auth-verification-url"></code>
+                </div>
+                <div id="auth-wait-actions" class="auth-actions" hidden>
+                  <button type="button" id="auth-reopen" class="button secondary">
+                    重新打开浏览器
+                  </button>
+                  <button type="button" id="auth-cancel" class="text-button">取消登录</button>
+                </div>
+              </div>
+              <div id="auth-install" class="auth-install" hidden>
+                <p id="auth-install-message" class="field-help"></p>
+                <div class="auth-actions">
+                  <button type="button" id="auth-install-button" class="button secondary">
+                    安装登录组件
+                  </button>
+                  <button type="button" id="auth-recheck" class="text-button">已安装，重新检测</button>
+                </div>
+              </div>
+              <div id="auth-main-actions" class="auth-actions">
+                <button type="button" id="auth-login" class="button primary">
+                  在浏览器登录 GitHub
+                </button>
+                <button type="button" class="text-button" id="check-auth">
+                  重新检测登录
+                </button>
+              </div>
+            </div>
+          </section>
+          <div id="repo-error" class="notice error" role="alert" hidden></div>
+        </div>
+        <div class="dialog-footer">
+          <span class="muted">连接后可随时切换仓库</span
+          ><button id="repo-connect" type="submit" class="button primary" data-mutation>
+            连接仓库
+          </button>
+        </div>
+      </form>
+    </dialog>
+

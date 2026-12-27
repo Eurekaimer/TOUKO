@@ -142,6 +142,49 @@ func TestPushGitRejectsStaleAndDivergentUpdates(t *testing.T) {
 	}
 }
 
+func TestPushCommitRejectsRewoundRemote(t *testing.T) {
+	ctx := t.Context()
+	origin, err := Init(ctx, filepath.Join(t.TempDir(), "origin.git"), "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := origin.CreateCommit(ctx, writeTree(t, origin, "root"), "", "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := origin.UpdateRef(ctx, "", root); err != nil {
+		t.Fatal(err)
+	}
+	remote := (&url.URL{Scheme: "file", Path: origin.path}).String()
+	local, err := WorkingCopy(ctx, remote, filepath.Join(t.TempDir(), "clone"), "main", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := local.CreateCommit(ctx, writeTree(t, local, "base"), root, "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := PushCommit(ctx, local.path, origin.path, "main", root, base, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Rewind the remote to an ancestor of the expected base. A fast-forward push
+	// would happily overwrite this branch unless the exact old head is checked.
+	if err := origin.UpdateRef(ctx, base, root); err != nil {
+		t.Fatal(err)
+	}
+	next, err := local.CreateCommit(ctx, writeTree(t, local, "next"), base, "next")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = PushCommit(ctx, local.path, origin.path, "main", base, next, "")
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("rewound remote accepted: %v", err)
+	}
+	if head, err := origin.Head(ctx); err != nil || head != root {
+		t.Fatalf("rewound remote changed: %s, %v", head, err)
+	}
+}
+
 func TestPushCommitValidatesRefInputs(t *testing.T) {
 	origin, local, base := pushFixture(t)
 	for _, tc := range []struct {

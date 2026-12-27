@@ -101,6 +101,9 @@ type PutOptions struct {
 	// TrustPutResponse is for prepublication; existing reconciliation retains
 	// its strict read-back check. A later URL lookup still verifies with HEAD.
 	TrustPutResponse bool
+	// CallerVerifies defers read-back to reconciliation, which also checks
+	// the HEAD ETag even when the PUT response did not contain one.
+	CallerVerifies bool
 	// BlobSHA is the Git blob identity of the uploaded bytes. It is optional
 	// for an object with a content hash (where the digest is the stronger
 	// proof) and required for a hashless object, which otherwise has no
@@ -261,6 +264,9 @@ func (c *Client) PutObject(ctx context.Context, key string, body io.ReadSeeker, 
 		return "", classify("put", key, err)
 	}
 	etag := normalizedETag(aws.ToString(output.ETag))
+	if opts.CallerVerifies {
+		return etag, nil
+	}
 	if opts.TrustPutResponse {
 		if !validETag(etag) {
 			return "", &Error{Op: "put", Key: key, Code: "object_conflict", Cause: errors.New("uploaded object has no valid ETag")}

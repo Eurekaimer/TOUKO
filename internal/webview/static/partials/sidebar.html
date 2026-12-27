@@ -1,0 +1,120 @@
+      <aside class="sidebar" id="sidebar" aria-label="工作空间导航">
+        <div class="sidebar-scroll">
+        <a class="brand" href="/" aria-label="TOUKO 图片库首页">
+          <img class="brand-device" src="/favicon.png" width="36" height="36" alt="" />
+          <span class="brand-mark"
+            ><span class="mark-letter">T</span
+            ><span class="mark-letter">O</span
+            ><span class="mark-letter">U</span
+            ><span class="mark-letter">K</span
+            ><span class="mark-letter">O</span></span
+          >
+        </a>
+        <nav class="primary-nav" aria-label="主导航">
+          <button type="button" class="nav-item active" id="all-assets">
+            <svg class="icon"><use href="#i-grid" /></svg><span class="nav-name"
+              >所有图片</span
+            ><span class="ledger-leader" aria-hidden="true"></span
+            ><span class="count" id="nav-total">0</span>
+          </button>
+          <button type="button" class="nav-item" id="open-pending">
+            <svg class="icon"><use href="#i-clock" /></svg><span class="nav-name"
+              >待发布</span
+            ><span class="ledger-leader" aria-hidden="true"></span
+            ><span class="count" id="nav-pending">0</span>
+          </button>
+        </nav>
+        <div class="sidebar-section-label">工作空间</div>
+        <nav id="library-nav" class="workspace-list" aria-label="统一图库"></nav>
+        <div class="sidebar-section-label">
+          <button
+            type="button"
+            class="filter-toggle"
+            id="collection-toggle"
+            aria-expanded="true"
+            aria-controls="collection-panel"
+          >
+            <span>分类</span><span class="filter-toggle-mark" aria-hidden="true"></span>
+          </button>
+        </div>
+        <div id="collection-panel" class="filter-panel">
+          <nav
+            id="collection-filters"
+            class="collection-nav"
+            aria-label="按分类筛选"
+          >
+            <p class="sidebar-hint">归档图片后，分类会列在这里。</p>
+          </nav>
+          <div id="collection-pager" class="filter-pager" hidden>
+            <button
+              type="button"
+              class="filter-page-button"
+              id="collection-prev"
+              aria-label="上一页分类"
+            >
+              上一页
+            </button>
+            <span id="collection-page" class="filter-page-status" role="status"
+              >第 1 / 1 页</span
+            >
+            <button
+              type="button"
+              class="filter-page-button"
+              id="collection-next"
+              aria-label="下一页分类"
+            >
+              下一页
+            </button>
+          </div>
+        </div>
+        <div class="sidebar-section-label">
+          <button
+            type="button"
+            class="filter-toggle"
+            id="tag-toggle"
+            aria-expanded="true"
+            aria-controls="tag-panel"
+          >
+            <span>标签</span><span class="filter-toggle-mark" aria-hidden="true"></span>
+          </button>
+        </div>
+        <div id="tag-panel" class="filter-panel">
+          <div id="tag-filters" class="tag-filters" aria-label="按标签筛选">
+            <p class="sidebar-hint">归档图片后，标签会列在这里。</p>
+          </div>
+          <div id="tag-pager" class="filter-pager" hidden>
+            <button
+              type="button"
+              class="filter-page-button"
+              id="tag-prev"
+              aria-label="上一页标签"
+            >
+              上一页
+            </button>
+            <span id="tag-page" class="filter-page-status" role="status"
+              >第 1 / 1 页</span
+            >
+            <button
+              type="button"
+              class="filter-page-button"
+              id="tag-next"
+              aria-label="下一页标签"
+            >
+              下一页
+            </button>
+          </div>
+        </div>
+        <div id="filter-trail" class="breadcrumb" hidden></div>
+        </div>
+        <div class="sidebar-bottom">
+          <button
+            type="button"
+            class="text-button sidebar-settings"
+            id="open-settings"
+            aria-haspopup="dialog"
+            aria-controls="settings-dialog"
+          >
+            <svg class="icon"><use href="#i-settings" /></svg><span>设置</span>
+          </button>
+        </div>
+      </aside>

@@ -1,4 +1,140 @@
-# Reproducible CLI and HTTP baseline
+# Performance and reproducible benchmarks
+
+## Current Linux measurements
+
+Intel Core i5-13500H, 16 logical CPUs, 15.34 GiB RAM, Linux 7.3.8-1-cachyos x86-64, Go 1.27.5-X:nodwarf5, Git 2.98, Python 3.14.10, Node 26.15. Local fixtures lived on tmpfs. These are fresh processes with a warm host page cache, not cold boots. No CPU pinning or global cache flush. Downloads were outside the measurements; loopback requests did not use an external proxy. Times are **P50 / P95 in ms** unless stated otherwise. Speedup is old median divided by new median. For paired runs, order alternates, P50 is the median and P95 the nearest rank. With five samples P95 is the maximum.
+
+### Startup, gallery and preview
+
+| Endpoint | Before | Current | Speedup |
+| --- | ---: | ---: | ---: |
+| Desktop mapped (5) | 177.93 / 835.23 | 168.05 / 179.06 | 1.06× |
+| Desktop first nonblank frame (5) | 483.59 / 1208.84 | 480.58 / 500.96 | 1.01× |
+| Browser service through HTML (30) | 6.79 / 8.08 | 5.68 / 6.59 | 1.20× |
+| Browser through HTML then gallery JSON (30) | 8.01 / 9.58 | 6.93 / 7.84 | 1.16× |
+| CLI `--version` through exit (30) | 4.18 / 4.93 | 3.84 / 4.76 | 1.09× |
+| First WebP thumbnail (30) | 20.27 / 24.36 | 20.16 / 24.39 | 1.01× |
+| Cached thumbnail (30) | 0.75 / 0.99 | 0.82 / 1.01 | 0.91× |
+| Original preview bytes (30) | 3.03 / 3.49 | 3.03 / 3.37 | 1.00× |
+
+One committed 2560×1600 PNG, fresh profile and copied state per launch. HTTP timing ends on the full response, not browser paint. The two thumbnail responses must match; original bytes must match the input. Xvfb 1440×960, X11 and private D-Bus: sample the visible window every 10 ms plus capture overhead. First content requires >34 colors and ≥9 dark pixels in a 160×100 downsample. It is not proof that input or thumbnails are ready. The 3 ms desktop median change is smaller than the sampling interval; the baseline includes first-session initialization. A separate first launch of the installed candidate in a fresh D-Bus session took 1,238 ms to content. **No reliable GUI acceleration is established.**
+
+| Memory or size | Before | Current | PicGo |
+| --- | ---: | ---: | ---: |
+| Desktop process-tree PSS, MiB (P50 / P95) | 337.97 / 341.05 | 343.24 / 348.17 | 339.52 / 342.95 |
+| Browser service PSS, MiB (no browser process) | 19.43 / 21.44 | 19.55 / 19.58 | — |
+| Desktop executable, bytes | 32,579,847 | 32,510,215 | 151,736,800 (AppImage) |
+| Browser executable, bytes | 22,778,119 | 22,737,159 | — |
+| CLI executable, bytes | 30,228,743 | 30,204,167 | — |
+
+PicGo 3.1.0: the complete official AppImage matched the SHA-256 below. The extracted AppRun mapped a **64×64 floating uploader** in 712.92 / 1,188.44 ms (5); no comparable gallery frame appeared. PSS sums `/proc/*/smaps_rollup` across descendants 1.1 s after that mapping or TOUKO content, not peak. The AppImage bundles Electron; TOUKO executables exclude system GTK/WebKit. Neither memory nor package size represents equivalent functionality. PicGo Core 3.3.4 `--version` took 181.86 / 190.56 ms vs TOUKO 3.75 / 4.2 ms in the separate upload harness (3).
+
+### Local Git end to end
+
+Deterministic 256×192 PNGs. Fresh CLI per operation; `find bench` includes JSON output for every match. Browser timing here starts the server and fetches `/api/state` directly. `add --hash` runs against a copied workspace and checks staged count before resetting. `verify` and `reindex` validate every referenced object. The main gain comes from streaming Git blobs through one bounded batch reader rather than spawning a process per object. Staging no longer rewrites unchanged committed rows.
+
+| Operation | 1,000 before (5) | 1,000 current (5) | Speedup | 10,000 before → current (one observation each) |
+| --- | ---: | ---: | ---: | ---: |
+| Gallery state | 17.34 / 23.14 | 15.08 / 16.14 | 1.15× | 135.91 → 96.11 |
+| Search | 18.55 / 18.89 | 14.95 / 15.78 | 1.24× | 146.89 → 95.26 |
+| Verify | 1197.80 / 1208.88 | 55.85 / 58.27 | 21.45× | 11427.56 → 368.72 |
+| Rebuild index | 1212.77 / 1225.91 | 56.66 / 73.06 | 21.40× | 12163.82 → 386.91 |
+| Stage one | 21.70 / 28.70 | 12.19 / 12.89 | 1.78× | 177.79 → 67.29 |
+| Stage ten | 26.66 / 28.46 | 13.59 / 14.23 | 1.96× | 182.23 → 69.47 |
+
+10,000-image service PSS rose from 38.83 to 41.51 MiB. No tail estimate from a single observation. The separate `benchmark.py` chart uses three current samples per size: at 1,000 assets a ten-image local commit took 79.68 ms (old single observation 243.68 ms). Small, compressible fixtures favor metadata-heavy improvements; larger images and physical disk flushes can dominate.
+
+### Isolated upload comparison, not WAN performance
+
+Real CLI processes, **simulated endpoints** in a loopback-only network namespace. Each cell below gives **P50 / P95 ms (images/s at P50)**. One warm-up then three samples, linear interpolation at `(n−1)p`. Identical deterministic PNGs (seed 20261018), 1,598 bytes for one and 16,016 bytes for ten. The delay is applied per HTTP request, not per file; no bandwidth cap, congestion, CDN propagation, retries or public GitHub/Cloudflare latency is modeled.
+
+| Route / images / delay | Before | Current | Speedup | PicGo Core 3.3.4 |
+| --- | ---: | ---: | ---: | ---: |
+| GitHub / 1 / 0 ms | 35.4 / 39.6 (28.3) | 36.7 / 37.3 (27.3) | 0.96× | 223.6 / 224.9 (4.5) |
+| GitHub / 10 / 0 ms | 42.4 / 46.4 (235.8) | 45.1 / 47.2 (221.6) | 0.94× | 249.9 / 250.8 (40.0) |
+| GitHub / 1 / 50 ms | 286.1 / 289.0 (3.5) | 289.9 / 290.3 (3.4) | 0.99× | 270.3 / 284.7 (3.7) |
+| GitHub / 10 / 50 ms | 400.2 / 406.3 (25.0) | 395.2 / 395.9 (25.3) | 1.01× | 757.6 / 767.1 (13.2) |
+| R2 / 1 / 0 ms | 50.5 / 56.1 (19.8) | 39.8 / 41.7 (25.1) | 1.27× | 258.7 / 264.6 (3.9) |
+| R2 / 10 / 0 ms | 77.6 / 78.9 (128.9) | 52.9 / 54.7 (188.9) | 1.47× | 270.3 / 271.2 (37.0) |
+| R2 / 1 / 50 ms | 551.6 / 566.3 (1.8) | 493.8 / 494.9 (2.0) | 1.12× | 307.5 / 313.9 (3.3) |
+| R2 / 10 / 50 ms | 1175.6 / 1180.8 (8.5) | 1011.3 / 1016.1 (9.9) | 1.16× | 308.8 / 317.2 (32.4) |
+
+TOUKO runs `add` then `commit`, one atomic publication with parallel blobs. PicGo starts once and uses one Contents PUT/commit per image. The R2 rows compare **GitHub plus R2** with **R2 only** via `@tianlelyd/picgo-plugin-cloudflare-r2@1.0.1`. Both Git tree blobs and mirrored SHA-256 values are checked where applicable. Ten new mirrors required 30 instead of 40 S3 HEADs: reconciliation now performs the strict post-write check once. GitHub still needs blob, tree, commit, branch check and ref update; one image is slower with 50 ms delay. Neither a GitHub-only speedup nor a universal 10× improvement is demonstrated. No public repository push, live R2 write or user gallery was used.
+
+## Reproduce the paired measurements
+
+Use the same host, toolchain and build flags for both source snapshots. `OLD` and `NEW` below contain all three executables, not source files. The pre-change baseline was a working tree, not a released tag: `f1fc6f7` is the common build stamp, not an identifier for the uncommitted changes. Its CLI SHA-256 was `8af27cea7ea0d9a96e441191fcbd8617c92fae3c5f98f2c5e6163e1adc527373`.
+
+```bash
+# In each respective source directory:
+# make -j3 COMMIT=f1fc6f7 all BIN_DIR=/tmp/touko-before
+# make -j3 COMMIT=f1fc6f7 all BIN_DIR=/tmp/touko-after
+OLD=/tmp/touko-before NEW=/tmp/touko-after
+W=$(mktemp -d)
+python3 scripts/benchmark-paired.py "$OLD" "$NEW" --repeat 30 > "$W/start.json"
+python3 scripts/benchmark.py --root "$W/data" --binary "$OLD/touko" \
+  --counts 1000,10000 --batch 10 --repeat 1 --prepare-only
+for n in 1000 10000; do
+  runs=5; if [ "$n" = 10000 ]; then runs=1; fi
+  python3 scripts/benchmark-paired.py "$OLD" "$NEW" --repeat "$runs" \
+    --dataset "$W/data/datasets/$n" --deep > "$W/$n.json"
+done
+python3 scripts/benchmark.py --root "$W/cli" --binary "$NEW/touko" \
+  --counts 0,100,1000 --repeat 3 --batch 10
+python3 scripts/plot-benchmark.py --benchmark "$W/cli/benchmark.json" --out-dir "$W"
+```
+
+For desktop measurements install Pillow, python-xlib, Xvfb and D-Bus. Download the [official PicGo 3.1.0 Linux x86-64 AppImage](https://github.com/Molunerfinn/PicGo/releases/tag/v3.1.0) as `$W/PicGo.AppImage`. The extracted AppDir runs the bundled Electron; this omits FUSE mount/decompression, not an estimate of those costs. Do **not** run the desktop harness on your normal display.
+
+```bash
+(cd "$W" && echo 'b747027f7fdcea415840cf0e27317f5abe99f65727a2bd6cf1940f32cabbc135  PicGo.AppImage' | sha256sum -c - &&
+ chmod +x PicGo.AppImage && ./PicGo.AppImage --appimage-extract)
+env -u WAYLAND_DISPLAY GDK_BACKEND=x11 GTK_A11Y=none \
+  xvfb-run -a -s '-screen 0 1440x960x24 -noreset -nolisten tcp' \
+  dbus-run-session -- sh -c 'out=$1; shift; python3 scripts/benchmark-paired.py "$@" > "$out"' \
+  sh "$W/desktop.json" "$OLD" "$NEW" --desktop --picgo "$W/squashfs-root" --repeat 5
+```
+
+Upload comparisons require Linux user, mount and network namespaces, OpenSSL, Git, Node and the two npm packages. Install dependencies outside the timed run. No personal credentials, remote repository or bucket are required.
+
+```bash
+npm install --prefix "$W/core" --no-save picgo@3.3.4 @tianlelyd/picgo-plugin-cloudflare-r2@1.0.1
+for build in "$OLD" "$NEW"; do
+  python3 scripts/picgo_benchmark.py --binary "$build/touko" \
+    --picgo-dir "$W/core/node_modules" --repeat 3 --latencies 0,50 \
+    --output "$W/$(basename "$build").json"
+done
+```
+
+The sections below document earlier releases and other workloads. Do not combine their speedups with the paired results.
+
+## Linux comparison with v0.3.0
+
+![Linux desktop and local Git performance against v0.3.0](images/linux-v0.3.0-comparison.svg)
+
+The reference is the installed Linux x86-64 v0.3.0 release (`463e4ce`,
+Go 1.27.4); the candidate is a local stripped, trimpath build (Go 1.27.5,
+CGO disabled, `mygo_noinspector` for desktop). Sizes are executable bytes,
+not archive sizes or system GTK/WebKit dependencies. Both executables embed
+the same Web assets separately. The two Chinese WOFF2 files went from
+12,013,848 to 3,139,116 bytes combined. Subsetting retained each source
+font's GB2312 coverage plus interface text, with system font fallback.
+
+- GUI: i5-13500H, Xvfb 1440×950, isolated home directories, one warm-up
+  excluded, five alternating process launches per build and scenario. No OS
+  cache flush. Sample the mapped window every ~14 ms plus capture overhead;
+  the first 160×100 downsample with more than 34 colors and at least 9 dark
+  pixels (all channels below 150) is a content-frame proxy, **not** time to
+  interactive or complete image decoding. Sample the actual descendant tree
+  about 1.1 s later using `smaps_rollup`. The ten-image case uses 960×600
+  JPEGs in one local Git gallery. Xvfb graphics drivers and shared libraries
+  make absolute PSS machine-specific.
+- CLI/HTTP: `scripts/benchmark.py --counts 100 --repeat 3 --batch 3` with
+  separate fresh roots and `--binary` pointing at each build. Each
+  `image_bytes` sample is one full, hash-checked image GET. Small differences
+  in CLI startup and staging are not evidence of a stable speedup.
+- This comparison is independent of PicGo, Cloudflare and WAN performance.
+  Do not label the candidate with a release tag until measured on that build.
 
 `scripts/benchmark.py` measures the real `touko` binary against new local Git
 galleries. It answers a narrow question: how long do local startup, state,
@@ -231,7 +367,7 @@ Measured on one machine (`13th Gen Intel Core i5-13500H`, 16 logical CPUs, 16 GB
 
 #### 1. Local CLI/HTTP baseline (`scripts/benchmark.py`, batch 10)
 
-`docs/images/benchmark-cli.svg` is rendered directly from the `v0.3.0` (`463e4ce`) `benchmark.json` below.
+The README chart is regenerated from the current three-run CLI/HTTP manifest, not from the historical `v0.3.0` table below.
 
 | Assets | Build | startup_state | http_state | image_bytes (20 GETs) | find | reindex | batch_add (10) | commit (10) |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -612,7 +748,7 @@ states first, then build the desktop binary from the repository root:
 ```bash
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/touko-memory.XXXXXXXX")
 python3 scripts/benchmark.py --root "$ROOT" --counts 0,100,1000 --prepare-only
-go build -trimpath -buildvcs=false -o "$ROOT/bin/touko-desktop" ./cmd/touko-desktop
+go build -trimpath -buildvcs=false -o "$ROOT/bin/touko-desktop" ./apps/desktop
 ```
 
 Launch the desktop app against one prepared state and keep its PID:
@@ -657,15 +793,33 @@ zero memory use.
 
 ### Whole-tree RSS caveat
 
+New Linux samples also include `pss_kib` per process and aggregate, plus
+`tree_pss_kib_observed` for all snapshots. `/proc/PID/smaps_rollup` apportions
+shared pages across processes. If a process disappears or its PSS cannot be
+read, the affected sums are `null`, not partial totals. Selection remains by
+highest sampled RSS, not peak PSS. The historical table above is RSS only.
+
 `aggregates.tree.rss_kib` adds RSS across processes. Shared pages, especially
 WebKit mappings, are counted once per process, so the tree total is not
-additional physical memory and is not PSS/USS. Use the per-process rows when
+additional physical memory and is not PSS/USS. Use `aggregates.tree.pss_kib` and the per-process rows when
 shared mappings matter, compare like phases and like process sets, and state
 that RSS is resident set size rather than unique memory.
 
 Do not infer renderer memory from the CLI/HTTP benchmark, and do not subtract a
 missing renderer as if it were zero. If a renderer is absent, say it was absent
 and only report the processes that actually existed.
+
+## Historical renderer experiment
+
+The earlier `app.asar` plus system Electron approximation is superseded by the verified AppDir measurement above. The following renderer tests used an earlier TOUKO build (two runs each):
+baseline PSS ~322–340 MiB; `GSK_RENDERER=cairo` ~371–379 MiB;
+`GSK_RENDERER=cairo WEBKIT_DISABLE_COMPOSITING_MODE=1` ~373–375 MiB;
+`GDK_DISABLE=vulkan` ~450–460 MiB. Software-rendering environment flags are
+not a memory fix on this host. Mapping breakdown for one baseline run: main
+process ~172 MiB (heap ~21 MiB, Nvidia/LLVM mapped libraries ~43 MiB),
+WebKitWebProcess ~141 MiB (WKFastMalloc ~43 MiB, WebKit/JSC libraries ~40
+MiB, heap ~24.5 MiB), WebKitNetworkProcess ~36 MiB. Pure Go `touko serve`
+idle PSS was ~11.5 MiB (RSS ~13.5 MiB) before a browser is opened.
 
 ## Limitations
 

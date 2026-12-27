@@ -1,19 +1,19 @@
 # TOUKO Webview：启动、整理图片与真实 GitHub 测试
 
-Webview 是 CLI 同一个核心的本地浏览器前端，不是独立云服务。图片操作仍遵守 `暂存 → 提交 → 同步`；点击上传不会立即写入 GitHub。标签对应 Asset.Tags，分类对应平面的 Asset.Collections，不另建分类数据库。
+Webview 是 CLI 同一个核心的本地浏览器前端，不是独立云服务。图片操作仍遵守 `暂存 → 提交 → 同步`；点击上传不会立即写入 GitHub。标签对应 Asset.Tags，分类对应平面的 Asset.Collections，不另建分类数据库。桌面窗口和浏览器模式是两个薄入口，共享 `internal/` 核心；分层、独立产物与裁剪方式见 [构建与前端分层](build.md)。
 
 ## 1. 构建与启动
 
 在项目根目录运行（构建需要 Go 1.27.3 或更高版本，以 `go.mod` 为准，以及支持 `show-ref --exists` 的 Git）：
 
 ```bash
-go build -o /tmp/touko-web ./cmd/touko
-/tmp/touko-web --state-dir "$HOME/.local/share/touko-web-demo" serve --port 7788
+go build -o /tmp/touko-browser ./apps/browser
+/tmp/touko-browser --state-dir "$HOME/.local/share/touko-web-demo" --port 7788
 ```
 
-`serve` 默认自动打开浏览器；不想自动打开时使用 `/tmp/touko-web --state-dir "$HOME/.local/share/touko-web-demo" serve --port 7788 --no-open`。若自动打开失败，终端会提示手动访问，服务仍然可用。访问终端打印的 `http://127.0.0.1:7788`；端口占用时换 `--port 7789`，`--port 0` 自动选择可用端口，以打印结果为准。使用打印的127.0.0.1地址，不改成localhost/局域网IP。Ctrl+C 停止服务；state-dir 保留，下次相同命令继续。
+浏览器模式默认自动打开浏览器；不想自动打开时追加 `--no-open`。若自动打开失败，终端会提示手动访问，服务仍然可用。访问终端打印的 `http://127.0.0.1:7788`；端口占用时换 `--port 7789`，`--port 0` 自动选择可用端口，以打印结果为准。使用打印的127.0.0.1地址，不改成localhost/局域网IP。Ctrl+C 停止服务；state-dir 保留，下次相同命令继续。`touko serve` 是保留的兼容入口，与 `touko-browser` 调用同一个 `internal/webserver.Run`。
 
-不需要 npm、Node、外部字体服务或数据库进程。HTML/CSS/JS、字体和 favicon 都嵌入 Go binary（桌面端 `touko-desktop` 与浏览器 `touko serve` 共享同一套内嵌资源与字体）。首页标题使用自托管的 Kalam，拉丁字母与数字使用 Monaspace Xenon，中文使用 LXGW 文楷，左上角字标使用子集化的 Quicksand。
+不需要 npm、Node、外部字体服务或数据库进程。桌面端 `touko-desktop`、独立浏览器端 `touko-browser` 与兼容命令 `touko serve` 共享内嵌界面、字体和 favicon。首次使用点击「连接仓库」；已有图库先同步，新图库先初始化。选图后先暂存，有待发布变更时顶栏才显示「提交并发布」。校验、重建索引、同步 Cloudflare 和导入旧图库集中在「仓库工具」。
 
 ### 先用离线 demo 体验
 
@@ -21,7 +21,7 @@ go build -o /tmp/touko-web ./cmd/touko
 bash examples/demo.sh
 # 将 ROOT 换成脚本实际输出的目录。
 ROOT=/tmp/脚本实际输出的目录
-/tmp/touko-web --state-dir "$ROOT/device-a" serve --port 7788
+/tmp/touko-browser --state-dir "$ROOT/device-a" --port 7788
 ```
 
 该 state 已有可用 local Git gallery；可直接在网页查看图片、继续导入 `logo/touko-logo.png`。本地 backend 不生成公网 URL，这是正常限制。
@@ -225,9 +225,25 @@ CLI `reindex` 对 GitHub 先更新 clone，完整校验固定快照、图片描�
 
 ## 7. 视觉资源与设计
 
-色板来自用户指定方向：奶油米色（纸 #f7f3ea）与深藏蓝（墨 #1b2a3d）呼应校服，珊瑚橙作「已暂存/当前」强调色，暗樱红只用于破坏性操作与「已修改」，卡纸色（#e5dcc9）作侧栏与照片衬底。已提交的照片坐在卡纸衬底上，暂存中的坐在牛皮纸色衬底上并把压边线变成珊瑚色。
+![TOUKO Linux 图库界面](images/webview-gallery.png)
 
-英数与拉丁文本使用自托管的 Monaspace Xenon（oblique 走 slnt 轴），中文使用 LXGW 文楷，左上角 TOUKO 字标使用 Quicksand 子集，仅图库首页大标题使用 Indian Type Foundry 的 Kalam。四者均为 SIL OFL，许可证随字体内嵌；LXGW 的附加许可明确允许为 web 交付子集化为 WOFF2。原图 `logo/touko-logo.png` 保持不变，页面内只使用从它派生的 favicon（`favicon.png`），不再放角色图条带；不主张角色或原图版权，分发衍生图片前应自行确认授权。界面无需外部 CDN 即可显示字体、图标与 favicon。
+![首次连接仓库引导](images/webview-setup.png)
+
+界面以白色页面、浅灰侧栏、黑色主操作和细灰分隔线为主，错误、修改和破坏性操作保留暗红提示。左上角是七海灯子的眨眼线稿。顶栏左侧按钮或 `Ctrl+B`（macOS 用 `⌘B`）切换侧栏；点击仓库名称可连接或切换仓库。图库在可用区域居中，侧栏滚动条不遮挡文字。窄窗口把侧栏改为抽屉，按 Esc 或点击外部关闭。
+
+图库卡片固定列宽和预览比例；标题、标签栏、底部信息都限制为单行固定高度，日期固定在右侧不换行，保证同一行及跨行的卡片方块尺寸一致。空分类与标签不占用导航空间，筛选项随图库内容出现。
+
+「连接 / 切换仓库」对话框只保留连接所需的主路径：仓库类型、仓库地址/选择与分支；已连接工作区、多仓库图库等进阶内容折叠显示。详细说明、凭据约定和操作教程放入圆形 `?` 悬停提示，不再把技术文档直接堆在表单里。GitHub 登录区只显示当前状态和必要按钮。
+
+设置按「外观」「图库」「R2 分发」「关于」分区切换，仅显示当前模块；表单字段保持统一宽度与高度，设置样式与标签页逻辑分别拆到 `static/settings.css` 和 `static/settings-sections.js`，不继续堆进主脚本。「关于」显示版本号、MITNC-1.0 许可证和 GitHub 项目链接，Star 请求也集中在这里，不占用主界面。顶栏中间只放 GitHub 图标链接，点击在系统浏览器打开项目主页。
+
+![设置对话框](images/webview-settings.png)
+
+字体使用自托管的 Monaspace Xenon 处理拉丁字母和数字，中文使用 LXGW WenKai 1.530 的完整 GB2312 级 Web 子集（7540 个字符，缺字回退系统字体）。LXGW 与 Quicksand 字标均为 SIL OFL，许可证随字体内嵌；LXGW 的附加许可允许为 Web 交付子集化为 WOFF2。
+
+[方形源图](../logo/touko-logo.png)由 GPT Image 2 绘制，保留七海灯子的长发、双发夹与眨眼表情。黑白线稿直接用于侧栏和窄屏顶栏，不是对旧插图去色。角色权利归原权利人所有。
+
+前端资源按功能拆分：`base.css` / `shell.css` / `controls.css` / `gallery.css` / `dialogs.css` / `repository.css` / `responsive.css` / `library.css` / `settings.css` 按顺序加载；`core.js`、`settings-sections.js`、`settings.js`、`ui.js`、`api.js`、`state.js`、`gallery.js`、`preview.js`、`upload.js`、`auth.js`、`repo.js`、`delivery.js`、`operations.js`、`events.js`、`bootstrap.js` 按顺序作为普通脚本加载。`index.html` 只是壳，`static/partials/` 按功能保存图标、侧栏、主区、设置、上传、预览、仓库连接和确认对话框片段，由 `static.go` 在服务首页时拼装；片段不加入静态白名单，不能直接访问。
 
 ## 8. 已实现的连接交互与桌面计划
 
@@ -261,9 +277,9 @@ CLI `reindex` 对 GitHub 先更新 clone，完整校验固定快照、图片描�
 1. 安装的桌面条目文件名与窗口 app_id 对应：`/usr/share/applications/touko-desktop.desktop`（同时写 `StartupWMClass=touko-desktop` 兼顾 X11 的 WM_CLASS 匹配）。
 2. 图标按尺寸装进 `hicolor/<N>x<N>/apps/touko.png`（另放 `/usr/share/pixmaps/touko.png` 兼容旧面板）。
 
-图标由 `packaging/make-icons.py` 从用户原始 logo 裁出方形（头像与照片卡那一块）再生成 16/24/32/48/64/128/256 阶梯；原图本身不进入仓库与包，只有派生 PNG 被提交。实测：未安装条目时任务栏槽位是通用占位图标，装入 `touko-desktop.desktop` 与 hicolor 图标后同一窗口变成 TOUKO 图标。
+在项目根目录运行 `python3 packaging/make-icons.py`（需要 Pillow），由 `logo/touko-logo.png` 整图缩放出 16/24/32/48/64/128/256 px 桌面图标、128 px 的 `favicon.png` 和内嵌相同图片的 `favicon.svg`。执行 `make all` 重新嵌入资源；系统菜单和任务栏还需重新安装桌面条目与 hicolor 图标。
 
-仍未做：完整进程树的内存量测（含 renderer）、桌面壳的剪贴板权限实测（当前权限处理器仍一律拒绝 camera/microphone/geolocation/notifications）、AUR 发布准备。64 位以上面板用的 512px 图标也还没加。
+[桌面进程树内存与首帧测量](benchmark.md)包含 WebKit 子进程。浏览器服务的就绪点是收到完整图库状态，不能当作浏览器已经绘制首屏。
 
 ### C. 桌面桥接的设计约束
 

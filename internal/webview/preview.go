@@ -240,23 +240,17 @@ func imageTag(st index.State, asset *domain.Asset, staged bool) string {
 // Staged files are immutable. An open descriptor pins the bytes across cleanup;
 // if publication wins the race to unlink, refresh the snapshot exactly once.
 func (s *Server) imageSnapshot(ctx context.Context, selector string, metadataOnly func(*imageSnapshot) bool) (*imageSnapshot, error) {
+	id, err := domain.ParseAssetID(selector)
+	if err != nil {
+		return nil, domain.ErrAssetNotFound
+	}
 	for attempt := 0; ; attempt++ {
-		st, views, err := s.service.ReadView(ctx)
+		st, view, err := s.service.ReadPreview(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		var snap *imageSnapshot
-		for i := range views {
-			view := &views[i]
-			if view.Asset.ID.String() == selector {
-				staged := view.State == "added"
-				snap = &imageSnapshot{state: st, asset: &view.Asset, staged: staged, tag: imageTag(st, &view.Asset, staged)}
-				break
-			}
-		}
-		if snap == nil {
-			return nil, domain.ErrAssetNotFound
-		}
+		staged := view.State == "added"
+		snap := &imageSnapshot{state: st, asset: &view.Asset, staged: staged, tag: imageTag(st, &view.Asset, staged)}
 		if !snap.staged || metadataOnly(snap) {
 			return snap, nil
 		}

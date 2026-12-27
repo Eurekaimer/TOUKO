@@ -611,7 +611,7 @@ func TestConcurrentGalleryPreviews(t *testing.T) {
 func TestStaticAssetsRevalidateAndStayPrivate(t *testing.T) {
 	f := newFixture(t)
 
-	first := f.request("GET", "/style.css", nil, http.StatusOK)
+	first := f.request("GET", "/base.css", nil, http.StatusOK)
 	tag := first.Header().Get("ETag")
 	if tag == "" {
 		t.Fatal("stylesheet served without an ETag, so it can never revalidate")
@@ -621,7 +621,7 @@ func TestStaticAssetsRevalidateAndStayPrivate(t *testing.T) {
 	}
 
 	// A second load with the tag must cost headers only.
-	revalidated := httptest.NewRequest(http.MethodGet, testOrigin+"/style.css", nil)
+	revalidated := httptest.NewRequest(http.MethodGet, testOrigin+"/base.css", nil)
 	revalidated.Header.Set("If-None-Match", tag)
 	out := httptest.NewRecorder()
 	f.server.ServeHTTP(out, revalidated)
@@ -631,7 +631,7 @@ func TestStaticAssetsRevalidateAndStayPrivate(t *testing.T) {
 
 	// The weak form and a list are both valid request syntax.
 	for _, header := range []string{"W/" + tag, `"stale", ` + tag} {
-		attempt := httptest.NewRequest(http.MethodGet, testOrigin+"/style.css", nil)
+		attempt := httptest.NewRequest(http.MethodGet, testOrigin+"/base.css", nil)
 		attempt.Header.Set("If-None-Match", header)
 		weak := httptest.NewRecorder()
 		f.server.ServeHTTP(weak, attempt)
@@ -641,7 +641,7 @@ func TestStaticAssetsRevalidateAndStayPrivate(t *testing.T) {
 	}
 
 	// A different tag must be answered with the full body.
-	stale := httptest.NewRequest(http.MethodGet, testOrigin+"/style.css", nil)
+	stale := httptest.NewRequest(http.MethodGet, testOrigin+"/base.css", nil)
 	stale.Header.Set("If-None-Match", `"not-the-current-tag"`)
 	fresh := httptest.NewRecorder()
 	f.server.ServeHTTP(fresh, stale)
@@ -672,8 +672,11 @@ func TestStaticAssetsRevalidateAndStayPrivate(t *testing.T) {
 	}
 
 	// Assets outside the whitelist stay unreachable even though they are embedded.
-	if code := f.raw("GET", "/style.css.bak"); code != http.StatusNotFound {
+	if code := f.raw("GET", "/base.css.bak"); code != http.StatusNotFound {
 		t.Fatalf("unlisted asset = %d, want 404", code)
+	}
+	if code := f.raw("GET", "/partials/icons.html"); code != http.StatusNotFound {
+		t.Fatalf("HTML partial = %d, want 404", code)
 	}
 }
 

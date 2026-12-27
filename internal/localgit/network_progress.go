@@ -48,13 +48,20 @@ func ReportProgress(ctx context.Context, progress Progress) {
 // variables take precedence, and authenticated proxy URLs are not copied into
 // a child process environment.
 func withNetworkProxy(ctx context.Context, remote string) (context.Context, error) {
+	if _, ok := ctx.Value(proxyKey{}).(networkProxy); ok {
+		return ctx, nil
+	}
+	// An empty result also avoids repeating git config during the same push.
+	markChecked := func(ctx context.Context) (context.Context, error) {
+		return context.WithValue(ctx, proxyKey{}, networkProxy{}), nil
+	}
 	u, err := url.Parse(remote)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return ctx, nil
+		return markChecked(ctx)
 	}
 	for _, name := range []string{u.Scheme + "_proxy", strings.ToUpper(u.Scheme) + "_PROXY", "all_proxy", "ALL_PROXY"} {
 		if os.Getenv(name) != "" {
-			return ctx, nil
+			return markChecked(ctx)
 		}
 	}
 	cmd := exec.CommandContext(ctx, "git", "config", "--global", "--get-urlmatch", "http.proxy", remote)
@@ -71,13 +78,13 @@ func withNetworkProxy(ctx context.Context, remote string) (context.Context, erro
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
-			return ctx, nil
+			return markChecked(ctx)
 		}
 		return ctx, fmt.Errorf("read Git proxy configuration: %w", err)
 	}
 	value := strings.TrimSpace(out.String())
 	if value == "" {
-		return ctx, nil
+		return markChecked(ctx)
 	}
 	if !strings.Contains(value, "://") {
 		value = "http://" + value

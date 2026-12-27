@@ -3,7 +3,6 @@ package domain
 import (
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -11,13 +10,25 @@ import (
 
 type Namespace string
 
-var namespacePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+func validNamespace(s string) bool {
+	if len(s) == 0 || len(s) > 63 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || i > 0 && (c == '_' || c == '-') {
+			continue
+		}
+		return false
+	}
+	return true
+}
 
 func ParseNamespace(s string) (Namespace, error) {
 	if s == "" {
 		s = "default"
 	}
-	if !namespacePattern.MatchString(s) {
+	if !validNamespace(s) {
 		return "", fmt.Errorf("invalid namespace %q: use a single lowercase ASCII slug", s)
 	}
 	return Namespace(s), nil
@@ -28,6 +39,7 @@ type Repository struct {
 	ID            RepositoryID `json:"repository_id"`
 	HashAlgorithm string       `json:"hash_algorithm"`
 }
+
 // ContentObject describes immutable image bytes and their SHA-256 digest.
 // An optional digest is omitted from JSON entirely when absent, so a hashless
 // upload never advertises an all-zero hash as if it were a real digest.
@@ -64,13 +76,14 @@ func (o ContentObject) Validate() error {
 	}
 	return nil
 }
+
 // Asset.Validate accepts a missing content hash only for an asset that owns an
 // explicit, safe repository path. Exact-byte verification is then unavailable,
 // so the path itself must be the identity: the per-upload timestamp name is
 // never reused and the published Git blob is immutable. A zero hash is never an
 // equality signal.
 func (a Asset) Validate() error {
-	if a.ID == (AssetID{}) || !namespacePattern.MatchString(string(a.Namespace)) || a.CreatedAt.IsZero() || a.UpdatedAt.IsZero() || a.UpdatedAt.Before(a.CreatedAt) {
+	if a.ID == (AssetID{}) || !validNamespace(string(a.Namespace)) || a.CreatedAt.IsZero() || a.UpdatedAt.IsZero() || a.UpdatedAt.Before(a.CreatedAt) {
 		return fmt.Errorf("invalid asset identity, namespace or timestamps")
 	}
 	if a.Path != "" {

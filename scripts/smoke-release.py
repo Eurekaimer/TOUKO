@@ -52,6 +52,7 @@ def main():
         bundle = root / name
         exe = ".exe" if target_os == "windows" else ""
         cli = bundle / "bin" / ("touko" + exe)
+        browser = bundle / "bin" / ("touko-browser" + exe)
         desktop = (bundle / "TOUKO.app/Contents/MacOS/touko-desktop" if target_os == "darwin"
                    else bundle / "bin" / ("touko-desktop" + exe))
         metadata = json.loads(run(str(cli), "version", "--json"))
@@ -60,6 +61,9 @@ def main():
         desktop_version = run(str(desktop), "--version")
         if version not in desktop_version or commit not in desktop_version:
             raise SystemExit(f"Wrong desktop build metadata: {desktop_version}")
+        browser_version = run(str(browser), "--version")
+        if version not in browser_version or commit not in browser_version:
+            raise SystemExit(f"Wrong browser build metadata: {browser_version}")
         state = str(root / "state")
         repository = str(root / "gallery.git")
         run(str(cli), "--state-dir", state, "repo", "init", "--local", repository)

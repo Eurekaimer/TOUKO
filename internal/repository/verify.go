@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 
 	"github.com/Eurekaimer/TOUKO/internal/domain"
@@ -14,6 +15,7 @@ type VerifyResult struct {
 	Assets  int                   `json:"assets"`
 	Objects int                   `json:"objects"`
 }
+
 // VerifyObject checks the image description against a blob and, when the
 // expected object carries one, its exact SHA-256. A hashless object is accepted
 // only because the caller reached it through an explicit asset path; its bytes
@@ -60,6 +62,8 @@ func VerifySnapshot(ctx context.Context, r Reader, s Snapshot) (VerifyResult, er
 	}
 	sort.Strings(paths)
 	verified := make(map[BlobID]domain.ContentObject)
+	batch, canBatch := r.(blobBatchReader)
+	var pending []GitEntry
 	for _, path := range paths {
 		placement := placements[path]
 		entry, ok := entries[path]
@@ -73,10 +77,24 @@ func VerifySnapshot(ctx context.Context, r Reader, s Snapshot) (VerifyResult, er
 			}
 			continue
 		}
-		if err = VerifyObject(ctx, r, blob, placement.Object); err != nil {
+		if canBatch {
+			pending = append(pending, entry)
+		} else if err = VerifyObject(ctx, r, blob, placement.Object); err != nil {
 			return VerifyResult{}, fmt.Errorf("%s: %w", path, err)
 		}
 		verified[blob] = placement.Object
+	}
+	if canBatch {
+		err = batch.ReadBlobs(ctx, pending, func(entry GitEntry, body io.Reader) error {
+			// VerifyDescription also checks the digest whenever one is present.
+			if err := toukoimage.VerifyDescription(ctx, body, verified[BlobID(entry.SHA)]); err != nil {
+				return fmt.Errorf("%s: blob %s: %w", entry.Path, entry.SHA, err)
+			}
+			return nil
+		})
+		if err != nil {
+			return VerifyResult{}, err
+		}
 	}
 	return VerifyResult{Head: s.Head, Assets: len(s.Assets), Objects: len(placements)}, nil
 }

@@ -153,6 +153,47 @@ func TestInstallFailuresLeaveNoPayload(t *testing.T) {
 	}
 }
 
+func TestInstallRepairsLooseDirectoryAndPayloadModes(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	result := ingestPNG(t, dir)
+	asset := stagedAsset(t, "blog", result)
+	path := PayloadPath(dir, asset)
+	for _, directory := range []string{dir, filepath.Join(dir, "stage"), filepath.Join(dir, "stage", "objects"), filepath.Dir(path)} {
+		if err := os.MkdirAll(directory, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(directory, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, created, err := Install(ctx, dir, asset, result)
+	if err != nil || !created || got != path {
+		t.Fatalf("first installation: %s %v %v", got, created, err)
+	}
+	for _, directory := range []string{dir, filepath.Join(dir, "stage"), filepath.Join(dir, "stage", "objects"), filepath.Dir(path)} {
+		info, err := os.Stat(directory)
+		if err != nil || info.Mode().Perm() != 0700 {
+			t.Fatalf("loose directory not repaired: %s %v %v", directory, info, err)
+		}
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	second := ingestPNG(t, dir)
+	secondAsset := stagedAsset(t, "blog", second)
+	got, created, err = Install(ctx, dir, secondAsset, second)
+	if err != nil || created || got != path {
+		t.Fatalf("deduplicated installation: %s %v %v", got, created, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("loose payload not repaired: %v %v", info, err)
+	}
+}
+
 func TestInstallHashlessPayloadUsesAssetIdentity(t *testing.T) {
 	ctx, dir := context.Background(), t.TempDir()
 	result := ingestPNG(t, dir)

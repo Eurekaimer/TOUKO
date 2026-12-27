@@ -23,7 +23,7 @@ func (s *Service) SyncWith(ctx context.Context, prepare func(context.Context, bo
 	if err != nil {
 		return SyncResult{}, err
 	}
-	result, err := s.syncLocked(ctx, git)
+	result, err := s.syncStateLocked(ctx, git, state)
 	if err != nil || state.Publication == nil {
 		return result, err
 	}

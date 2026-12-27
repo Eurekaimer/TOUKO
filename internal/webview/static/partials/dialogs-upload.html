@@ -1,0 +1,160 @@
+    <dialog id="upload-dialog" class="dialog upload-dialog" aria-labelledby="upload-heading">
+      <div class="dialog-header">
+        <h2 id="upload-heading">上传图片</h2>
+        <button
+          type="button"
+          class="icon-button"
+          data-close
+          aria-label="关闭上传"
+        >
+          <svg class="icon"><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <form id="upload-form">
+        <div class="dialog-body">
+          <p class="muted intro">
+            图片先进入待发布区，不会立即上传到 GitHub 或 Cloudflare。加入后可逐张修改标题、标签和分类。
+          </p>
+          <label class="drop-zone" id="drop-zone"
+            ><svg class="icon large-icon"><use href="#i-upload" /></svg
+            ><strong>拖入图片，或点击选择</strong
+            ><span id="upload-limit"
+              >PNG、JPEG、GIF 或 WebP。每张不超过 100 MB，每批不超过 500 MB
+              或 100 张。</span
+            ><input
+              type="file"
+              id="upload-files"
+              accept="image/png,image/jpeg,image/gif,image/webp"
+              multiple
+              aria-label="选择要上传的图片"
+          /></label>
+          <div class="upload-paste-row">
+            <button
+              type="button"
+              class="button secondary"
+              id="upload-paste"
+              aria-describedby="upload-paste-help"
+            >
+              <svg class="icon"><use href="#i-copy" /></svg>从剪贴板粘贴
+            </button>
+            <span id="upload-paste-help" class="field-help"
+              >桌面版可直接按 Ctrl / ⌘ + V。浏览器会索取一次性剪贴板图片权限；支持 PNG、JPEG、GIF、WebP。</span
+            >
+          </div>
+          <div class="upload-list" id="upload-list"></div>
+          <div class="form-grid">
+            <label
+              >命名空间<input
+                name="namespace"
+                id="upload-namespace"
+                value="default"
+                pattern="[a-z0-9][a-z0-9_-]{0,62}"
+                required
+                maxlength="63"
+              /><small>小写字母、数字、下划线或连字符</small></label>
+          </div>
+          <label>目标目录（可选）<input id="upload-directory" placeholder="例如 images/blog，留空使用仓库根目录" />
+            <small>默认以加入待发布时的时间戳命名；同一批次的图片不会重名。</small>
+          </label>
+          <label class="settings-check">
+            <input type="checkbox" id="upload-timestamp" checked />
+            使用时间戳重命名
+          </label>
+          <label>自定义文件名（可选，单张）<input id="upload-filename" placeholder="留空则使用原始文件名" disabled />
+            <small>关闭时间戳后生效；扩展名会按实际存储格式写入。</small>
+          </label>
+          <div class="webp-option">
+            <label class="webp-toggle"
+              ><input type="checkbox" id="upload-webp" />
+              把 PNG / JPEG 转为 WebP</label
+            ><label class="webp-quality"
+              >质量<input
+                type="number"
+                id="upload-webp-quality"
+                min="1"
+                max="100"
+                value="85"
+                disabled
+              /></label
+            >
+            <small
+              >可选。仅在 WebP 更小时替换原图（转换后不保留原始字节）；
+              GIF 与已有 WebP 保持原样，避免丢失动画或二次压缩。选中图片后会按当前质量预估转换后的体积。</small
+            >
+          </div>
+          <label class="settings-check">
+            <input type="checkbox" id="upload-hash" />
+            本次上传同时计算 SHA-256
+          </label>
+          <div id="upload-progress-area" class="progress-area" hidden>
+            <progress id="upload-progress" max="100" value="0"></progress
+            ><span id="upload-progress-text">等待上传</span>
+          </div>
+          <div id="upload-results" class="member-results" hidden></div>
+          <div class="notice error" id="upload-error" role="alert" hidden></div>
+        </div>
+        <div class="dialog-footer">
+          <span id="upload-summary" class="muted">尚未选择图片</span
+          ><button
+            type="submit"
+            class="button primary"
+            id="upload-submit"
+            data-mutation
+          >
+            <svg class="icon"><use href="#i-upload" /></svg>加入待发布
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="upload-lightbox" class="dialog upload-lightbox" aria-labelledby="lightbox-name">
+      <div class="dialog-header">
+        <h2 id="lightbox-name"></h2>
+        <button type="button" class="icon-button" data-close aria-label="关闭大图预览">
+          <svg class="icon"><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <img id="lightbox-image" alt="图片预览" />
+      <nav aria-label="切换预览图片">
+        <button type="button" class="button secondary" id="lightbox-prev">上一张</button>
+        <span id="lightbox-info" aria-live="polite"></span>
+        <button type="button" class="button secondary" id="lightbox-next">下一张</button>
+      </nav>
+    </dialog>
+
+    <dialog id="import-dialog" class="dialog" aria-labelledby="import-heading">
+      <div class="dialog-header">
+        <h2 id="import-heading">导入旧图库 / PicGo</h2>
+        <button type="button" class="icon-button" data-close aria-label="关闭旧图库导入">
+          <svg class="icon"><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <form id="import-form">
+        <div class="dialog-body">
+          <p class="muted intro">扫描仓库固定 HEAD 中已有的 PNG、JPEG、GIF 和 WebP，保留原路径与旧链接；不会重新上传或移动图片。导入只暂存管理元数据，不会自动发布。</p>
+          <p id="import-initialization" class="notice warning" hidden>此仓库尚未初始化。请关闭此窗口，先同步已有 TOUKO 图库，或明确点击「初始化 TOUKO」，再回来导入。初始化不会自动导入旧图片。</p>
+          <label id="import-member-field" hidden>来源成员<span class="select-field"
+              ><select id="import-member"></select></span>
+            <small>统一图库中的原路径导入按成员分别执行；只扫描所选仓库的固定 HEAD，不会把其中的图片分散到其他成员。</small>
+          </label>
+          <label>扫描目录（可选）<input id="import-directory" placeholder="例如 img，留空扫描全仓库" />
+            <small>相对仓库根目录，使用 / 分隔。</small>
+          </label>
+          <label>命名空间<input id="import-namespace" value="default" pattern="[a-z0-9][a-z0-9_-]{0,62}" maxlength="63" required />
+            <small>小写字母、数字、下划线或连字符</small>
+          </label>
+          <div class="form-grid">
+            <label>标签<textarea id="import-tags" rows="2" placeholder="旧图库，PicGo"></textarea></label>
+            <label>分类<textarea id="import-collections" rows="2" placeholder="旧照片，旅行记录"></textarea></label>
+          </div>
+          <p class="field-help">标签和分类可用中文逗号、英文逗号或换行分隔。已管理的图片会跳过，导入后请到「待发布」检查并显式提交。</p>
+          <div id="import-error" class="notice error" role="alert" hidden></div>
+          <div id="import-result" class="notice success" role="status" hidden></div>
+        </div>
+        <div class="dialog-footer">
+          <span class="muted">保留原路径，仅加入待发布</span>
+          <button type="submit" class="button primary" id="import-submit" data-mutation>扫描并暂存</button>
+        </div>
+      </form>
+    </dialog>
+

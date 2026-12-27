@@ -29,7 +29,9 @@ func stagedChanges(st index.State) domain.ChangeSet {
 	for _, c := range st.Changes {
 		changes = append(changes, c)
 	}
-	sort.Slice(changes, func(i, j int) bool { return changes[i].AssetID.String() < changes[j].AssetID.String() })
+	sort.Slice(changes, func(i, j int) bool {
+		return bytes.Compare(changes[i].AssetID[:], changes[j].AssetID[:]) < 0
+	})
 	return domain.ChangeSet{BaseHead: st.BaseHead, Changes: changes}
 }
 
@@ -58,7 +60,7 @@ func (s *Service) commit(ctx context.Context, r repository.Git, message string) 
 		return CommitResult{Head: result.Head, ChangeCount: count, AssetCount: result.AssetCount, Cloudflare: result.Cloudflare}, err
 	}
 	if len(st.Changes) == 0 {
-		result, err := s.syncLocked(ctx, r)
+		result, err := s.syncStateLocked(ctx, r, st)
 		return CommitResult{Head: result.Head, AssetCount: result.AssetCount, Cloudflare: result.Cloudflare}, err
 	}
 	if err = mutable(st); err != nil {
@@ -97,9 +99,30 @@ func (s *Service) commit(ctx context.Context, r repository.Git, message string) 
 	for _, p := range plan.NewObjects {
 		batch.item(ctx, plan.FinalAssets[p.AssetID], p.Path, "queued", "")
 	}
+	// Metadata blobs are independent of image objects. Interleave both in one
+	// bounded pool so small metadata writes overlap large object transfers
+	// instead of adding a separate sequential network wave after them.
+	type publishWrite struct{ object, metadata int }
+	work := make([]publishWrite, 0, len(plan.NewObjects)+len(plan.MetadataWrites))
+	for i := 0; i < len(plan.NewObjects) || i < len(plan.MetadataWrites); i++ {
+		if i < len(plan.NewObjects) {
+			work = append(work, publishWrite{object: i, metadata: -1})
+		}
+		if i < len(plan.MetadataWrites) {
+			work = append(work, publishWrite{object: -1, metadata: i})
+		}
+	}
 	objectBlobs := make([]repository.BlobID, len(plan.NewObjects))
-	if err = parallelPublish(ctx, len(plan.NewObjects), func(ctx context.Context, i int) error {
-		p := plan.NewObjects[i]
+	metaBlobs := make([]repository.BlobID, len(plan.MetadataWrites))
+	if err = parallelPublish(ctx, len(work), func(ctx context.Context, i int) error {
+		write := work[i]
+		if write.metadata >= 0 {
+			m := plan.MetadataWrites[write.metadata]
+			blob, err := r.CreateBlob(ctx, bytes.NewReader(m.Data), int64(len(m.Data)))
+			metaBlobs[write.metadata] = blob
+			return err
+		}
+		p := plan.NewObjects[write.object]
 		asset := plan.FinalAssets[p.AssetID]
 		batch.item(ctx, asset, p.Path, "uploading", "")
 		blob, err := s.uploadStaged(ctx, r, p)
@@ -107,7 +130,7 @@ func (s *Service) commit(ctx context.Context, r repository.Git, message string) 
 			batch.item(ctx, asset, p.Path, "failed", "")
 			return err
 		}
-		objectBlobs[i] = blob
+		objectBlobs[write.object] = blob
 		batch.item(ctx, asset, p.Path, "done", "")
 		return nil
 	}); err != nil {
@@ -121,15 +144,6 @@ func (s *Service) commit(ctx context.Context, r repository.Git, message string) 
 	metadata := batch.progress
 	metadata.Phase = "github_meta"
 	ReportPublishProgress(ctx, metadata)
-	metaBlobs := make([]repository.BlobID, len(plan.MetadataWrites))
-	if err = parallelPublish(ctx, len(plan.MetadataWrites), func(ctx context.Context, i int) error {
-		write := plan.MetadataWrites[i]
-		blob, err := r.CreateBlob(ctx, bytes.NewReader(write.Data), int64(len(write.Data)))
-		metaBlobs[i] = blob
-		return err
-	}); err != nil {
-		return CommitResult{}, err
-	}
 	for i, write := range plan.MetadataWrites {
 		blob := metaBlobs[i]
 		blobs[write.Path] = blob
@@ -248,11 +262,10 @@ func (s *Service) uploadStaged(ctx context.Context, r repository.Writer, p repos
 	if p.Object.HasHash() {
 		digest = sha256.New()
 	} else {
-		err := toukoimage.VerifyHeader(ctx, file, p.Object)
-		if err == nil {
-			_, err = file.Seek(0, io.SeekStart)
-		}
-		if err != nil {
+		// SectionReader verifies the header without moving the file offset, so
+		// the upload below starts at byte zero without a Seek syscall.
+		header := io.NewSectionReader(file, 0, p.Object.Size)
+		if err := toukoimage.VerifyHeader(ctx, header, p.Object); err != nil {
 			_ = file.Close()
 			return "", err
 		}

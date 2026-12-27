@@ -89,24 +89,11 @@ func Install(ctx context.Context, stateDir string, asset domain.Asset, result im
 		return "", false, err
 	}
 	for _, dir := range []string{stateDir, filepath.Join(stateDir, "stage"), filepath.Join(stateDir, "stage", "objects"), filepath.Dir(path)} {
-		if err := ctx.Err(); err != nil {
+		if err := ensureDir(ctx, dir); err != nil {
 			return "", false, err
-		}
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			return "", false, fmt.Errorf("create staging directory: %w", err)
-		}
-		info, err := os.Lstat(dir)
-		if err != nil {
-			return "", false, err
-		}
-		if !info.IsDir() {
-			return "", false, fmt.Errorf("staging directory is not a directory: %s", dir)
-		}
-		if err := os.Chmod(dir, 0700); err != nil {
-			return "", false, fmt.Errorf("secure staging directory: %w", err)
 		}
 	}
-	if _, err := os.Lstat(path); err == nil {
+	if info, err := os.Lstat(path); err == nil {
 		if !asset.Object.HasHash() {
 			// A hashless destination cannot prove its bytes. Its name belongs to
 			// this asset, so an existing file there is unmanaged and merging it
@@ -116,8 +103,10 @@ func Install(ctx context.Context, stateDir string, asset domain.Asset, result im
 		if err := verifyFile(ctx, path, result.Object, false); err != nil {
 			return "", false, err
 		}
-		if err := os.Chmod(path, 0600); err != nil {
-			return "", false, fmt.Errorf("secure existing payload: %w", err)
+		if info.Mode()&secureModeMask != 0600 {
+			if err := os.Chmod(path, 0600); err != nil {
+				return "", false, fmt.Errorf("secure existing payload: %w", err)
+			}
 		}
 		return path, false, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -130,6 +119,38 @@ func Install(ctx context.Context, stateDir string, asset domain.Asset, result im
 		return "", false, fmt.Errorf("install staged payload: %w", err)
 	}
 	return path, true, nil
+}
+
+// secureModeMask covers permission and special bits so a directory or file
+// with setuid/setgid/sticky set is still repaired by Chmod.
+const secureModeMask = os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky
+
+func ensureDir(ctx context.Context, dir string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return fmt.Errorf("create staging directory: %w", err)
+		}
+		if err := os.Chmod(dir, 0700); err != nil {
+			return fmt.Errorf("secure staging directory: %w", err)
+		}
+		info, err = os.Lstat(dir)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("staging directory is not a directory: %s", dir)
+	}
+	if info.Mode()&secureModeMask != 0700 {
+		if err := os.Chmod(dir, 0700); err != nil {
+			return fmt.Errorf("secure staging directory: %w", err)
+		}
+	}
+	return nil
 }
 
 func verifyFile(ctx context.Context, path string, object domain.ContentObject, syncFile bool) error {
@@ -162,8 +183,10 @@ func verifyFile(ctx context.Context, path string, object domain.ContentObject, s
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	if syncFile {
-		if err := file.Chmod(0600); err != nil {
-			return fmt.Errorf("secure payload: %w", err)
+		if info.Mode()&secureModeMask != 0600 {
+			if err := file.Chmod(0600); err != nil {
+				return fmt.Errorf("secure payload: %w", err)
+			}
 		}
 		if err := file.Sync(); err != nil {
 			return fmt.Errorf("sync payload: %w", err)
@@ -204,4 +227,3 @@ func Cleanup(ctx context.Context, stateDir string, referenced map[string]bool) e
 		return nil
 	})
 }
-

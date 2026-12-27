@@ -102,7 +102,8 @@
 | 精确符号 | 作用、输入与输出 | 副作用、错误与设计理由 |
 | --- | --- | --- |
 | `readMetadata` | Reader、tree entry、上限 → metadata bytes。 | 必须是 `100644/blob`、大小合法；限量读并 Close，校验实际长度等于 tree size。读取/关闭失败向上传递。 |
-| `ReadSnapshot` | Reader、固定 HEAD → manifest、Assets、tree、完整 Entries。 | 验证安全/重复路径、完整 metadata、UUID/文件名、hash 描述、真实 ObjectPath 引用的 blob/mode/size；v1 非空 path 拒绝，v2/v3 允许显式 Path 与旧 canonical/导入路径混用。图片接受普通 `100644/100755`，不接受 symlink。无 manifest 为 uninitialized；失败不写 cache，不下载全部图片。Asset metadata 每批最多 8 个并发读取，单线程按 `Entries` 顺序解码和校验；错误或取消后不再启动新读取，按原顺序返回第一个错误。 |
+| `ReadSnapshot` | Reader、固定 HEAD → manifest、Assets、tree、完整 Entries。 | 检查路径、UUID/文件名、hash 描述以及每个引用的类型、mode 和大小。v1 拒绝显式 path，v2/v3 可混用旧布局。缺 manifest 但有残留 `.touko` 是损坏；读取失败不写索引。 |
+| `loadAssets`、`assetValidator.add` | 已筛选的元数据 → 校验后的快照。 | 本地按 SHA 批读，其他 Reader 每组最多并发读取 8 份。复用项和新读项均检查重复 ID、矛盾描述、版本和图片引用。 |
 | `ReadSnapshotReusing` | Reader、候选 HEAD、已完整验证的 base Snapshot → Snapshot。 | 仅当 manifest 或某条 asset metadata 的完整 Git entry（path/type/mode/size/SHA）与 base 相同才复用其解析结果；新增或变化的条目仍从候选 SHA 读取。候选的引用、版本、重复与冲突校验全部重跑。只用于刚刚成功读取的 base（正常 commit），journal 恢复仍用 `ReadSnapshot`。 |
 
 ### [`planner.go`](../internal/repository/planner.go)
@@ -158,7 +159,8 @@
 | `(*Store).initialize` | user_version → 新建/迁移/校验 schema。 | 接受0/1/2，设置WAL/foreign_keys；0新建 committed-only schema2并确保workspace，1调用migrate，2要求耐久工作区可读；未知版本拒绝。 |
 | `(*Store).Close`、`corrupt` | 关闭 DB；构造 ErrRepositoryCorrupt。 | Close 不删除工作区；corrupt 不吞底层问题。 |
 | `(*Store).Load` | Store mutex 下组合完整 State。 | 先LoadWorkspace，再只读SQL事务读 committed singleton/manifest/assets；核对两处 repository identity。错误不返回部分状态，不把坏 workspace 当空 stage。 |
-| `loadAssets` | SQL事务 → committed Asset map。 | DecodeAsset 检查主键与metadata ID，检查rows.Err。 |
+| `loadAssets`、`decodeRows` | SQL 事务 → committed Asset map。 | 单游标扫描，每到 256 行或累计 1 MiB 就解码；最多四路并行，按扫描顺序合并并报告错误。预览只需一行时不创建工作 goroutine。 |
+| `(*Store).SaveWorkspace` | 仅暂存变化 → 原子替换 workspace。 | Add、Edit、Remove 在工作区锁内调用。不改 SQLite；导入旧文件、同步、重建或发布改变已提交状态时不能用它代替 Save。 |
 | `(*Store).Save` | 完整 State → cache-first 持久化。 | 先编码/验证两半，事务替换assets并upsert committed singleton，Commit后writeWorkspace。不是跨资源原子事务：cache可能已前进而旧stage/journal仍在；workspace最终同步失败必须报错。 |
 | `(*Store).SavePublication` | publication或nil → 只更新耐久 journal。 | mutex下读workspace、改Publication、原子替换文件；不动cache与changes。发布ref前必须成功，不能只留进程内candidate。 |
 
@@ -215,13 +217,13 @@
 | `mutable` | 检查 State 是否允许 stage mutation。 | 有未解 publication 返回 conflict；没有 committed manifest/head 提示先 sync。禁止一边恢复旧候选一边修改其 durable stage。 |
 | `bindBase` | 按 Changes 更新 State.BaseHead。 | 空 stage 清 base；第一条 change 绑定当前 Head，后续 change 不漂移 base。只改内存。 |
 | `(*Service).cleanup` | State → 清理无 staged 引用 payload。 | 从带 Asset 的 changes 构造绝对 PayloadPath 集合，再调用 staging.Cleanup；共享 payload 被任一 staged 引用时保留。 |
-| `(*Service).Add` | 一批Input与AddOptions → added AssetViews。 | 持锁、Load/mutable、逐个Ingest/Install、新UUID/UTC时间、规范列表，最后一次Save；默认使用同一批次的时间戳文件名和显式Path，Directory 非空时加目录前缀。整批失败不留下部分stage；按旧引用清理payload。内容重复仍独立UUID，placement是否共享看完整path。 |
+| `(*Service).Add` | 一批 Input 与 AddOptions → added AssetViews。 | 持锁检查 Load/mutable，准备图片与 UUID、分配路径、安装 payload 后一次 SaveWorkspace。目录前缀可选；同内容仍有独立 UUID。失败按旧引用清理，不留下部分暂存记录。 |
 | `union` | base Assets + staged adds → selector 候选 map。 | 刻意保留 staged-delete 的 base ID；供 Edit/Remove 区分 delete→edit 冲突和重复 rm 幂等，而非将两者都误报 not found。 |
 | `overlay` | State → 按 CreatedAt/ID 排序的 AssetView 列表。 | 在 union 上应用 update/delete，隐藏已删记录，标 `added/modified/committed`；纯内存视图，不移动 base。 |
 | `(*Service).List` | Load 后返回 overlay。 | 只读本地cache+workspace；CLI ls/find不隐式sync。 |
 | `(*Service).Show` | selector → 一个可见 AssetView。 | 在 overlay 的可见集合中 ResolveAsset；staged-delete 不可见，不按文件名选。 |
-| `(*Service).Edit` | selector与可选title/tags/collections → error。 | 持锁解析union；已delete返回delete_modify。nil保留、空值清空、相同值no-op，真实变化更新UpdatedAt，add→edit仍add，否则update；Save持久化workspace。不替换bytes或移动路径/namespace。 |
-| `(*Service).Remove` | 多selectors → error。 | 先全部解析再改map/Save，同批ID去重；add→rm取消，committed/update→delete，重复delete幂等。Save后cleanup；清理失败不回滚已耐久保存的stage，不应误报删除未暂存。 |
+| `(*Service).Edit` | selector 与可选 title/tags/collections → error。 | 持锁解析 union；已删除返回 delete_modify。nil 保留、空值清空、相同值不写入，真实变化更新 UpdatedAt，add→edit 仍为 add，否则为 update；SaveWorkspace 不移动图片。 |
+| `(*Service).Remove` | 多个 selector → error。 | 全部解析再去重、修改；add→rm 取消，已提交项标记删除。SaveWorkspace 后才 cleanup；清理失败不会回滚已保存的暂存。 |
 
 ### [`sync.go`](../internal/app/sync.go)
 
@@ -236,7 +238,7 @@
 
 | 精确符号 | 作用、输入与输出 | 副作用、错误与设计理由 |
 | --- | --- | --- |
-| `(*Service).SyncWith` | prepare(ctx,recovering)回调 → SyncResult。 | 持同一Service锁Load判journal，再prepare更新读取源后syncLocked；recovering=true必须返回权威API而非浅clone。恢复成功后仍在同锁内prepare(false)刷新clone并再sync；不允许fetch/读HEAD之间插入stage操作。 |
+| `(*Service).SyncWith` | prepare(ctx,recovering) 回调 → SyncResult。 | 持锁 Load 判断日志，prepare 更新读取源后把同一状态交给 syncStateLocked。恢复须用权威 API；成功后仍在同一锁内刷新 clone 并重新加载本地状态。 |
 | `Reindex` | ctx、stateDir、Git → SyncResult。 | 不经app.Open，先锁、LoadWorkspace；没有durable副本时尝试健康schema1迁移，旧库不可读则拒绝并保留。reindexState全验后index.Rebuild，保留stage/journal；journal关系须随后API sync。 |
 | `(*Service).Reindex` | 现有Service、Git → SyncResult。 | 锁内独立读workspace并全验源，再用现有Store.Save原地重建；Web不能替换仍被打开的DB文件。 |
 | `reindexState` | durable State与固定reader HEAD → 重建State/结果。 | 无journal且stage base落后则conflict；ReadSnapshot、identity、VerifySnapshot均成功才替换cache。不依据浅clone清journal。 |
@@ -338,6 +340,7 @@ publication 的三个字段是 `BaseHead`、`CandidateHead`、`CandidateTree`。
 | `(*Repository).Commit` | 固定 HEAD → tree 与所有 parents。 | `cat-file commit` 解析 header，验证每个 ID，拒绝多个/缺失 tree；不读可变分支。 |
 | `(*Repository).Tree` | 固定 tree → 递归含目录的 GitEntry 列表。 | `ls-tree -r -t -z -l`，NUL 分隔安全保留路径；检查记录结束符、header、SHA、size。不是按换行拆文件名。 |
 | `(*Repository).OpenBlob` | BlobID → 流式 `blobReader`。 | `cat-file blob` 走 StdoutPipe/Start；Start 失败关闭 pipe。返回后由读取者负责 Close，不能用 runGit 将整图缓冲。 |
+| [`(*Repository).ReadBlobs`](../internal/localgit/batch.go) | GitEntry 序列 → 逐个受限的 blob 流。 | 校验 SHA 后交由一个 `cat-file --batch --buffer` 处理。检查响应 ID、类型、长度及换行，回调失败即取消并 Wait；成功必须消费完整分帧。 |
 | `(*blobReader).wait` | 等待 Git 并保存结果。 | sync.Once 保证只 Wait 一次；取消返回 ctx.Err，子进程失败附受限 stderr；EOF 与 Close 共用回收逻辑。 |
 | `(*blobReader).Read` | 从 stdout pipe 读 bytes。 | EOF 时标记已读尽并 wait，确保 child 退出错误不被 EOF 吃掉；其他 pipe error 触发 Close 回收。 |
 | `(*blobReader).Close` | 关闭流，必要时 kill child，始终 wait。 | sync.Once 幂等；早停流时 kill 是正常清理，不把主动放弃读当失败；已 EOF 或 ctx 取消时保留等待错误。防止只关 pipe 不 reap 的僵尸进程。 |
@@ -687,9 +690,9 @@ Bash 部分负责参数/依赖检查、创建默认临时目录、关闭网络�
 | `cli.(*runtime).reader` | GitHub经Resolve与WorkingCopy取得本地clone（缺失可创建），不刷新已有clone；localgit直接backend。verify不fetch，sync由syncClone显式先更新。 |
 | `cli.(*runtime).commitReader` | commit专用：backend writer + `localgit.IndexedObjects`/`NewLocalFirst`。 | 只读对象走本地clone，HEAD/写入仍走API；fetch失败或对象缺失时逐对象回退，不移动checkout。 |
 
-### [`static/app.js`](../internal/webview/static/app.js)：按用户操作查函数
+### `static/*.js`（按功能拆分）：按用户操作查函数
 
-浏览器不实现planner；真实mutation经当前workspace API/Service。workspace是服务器快照，filters/selected是临时展示状态；workspacePrefix/apiURL使导航、API、upload与image路径隔离。CSS在[`style.css`](../internal/webview/static/style.css)，dialog/表单/SVG在[`index.html`](../internal/webview/static/index.html)。无动态HTML注入、外部脚本或localStorage token。
+浏览器不实现planner；真实mutation经当前workspace API/Service。workspace是服务器快照，filters/selected是临时展示状态；workspacePrefix/apiURL使导航、API、upload与image路径隔离。脚本按功能拆到 `static/{core,settings-sections,settings,ui,api,state,gallery,preview,upload,auth,repo,delivery,operations,events,bootstrap}.js`；样式按功能拆到 `static/{base,shell,controls,gallery,dialogs,repository,responsive,library,settings}.css`；dialog/表单/SVG 片段位于 `static/partials/` 并由 `static/index.html` 壳拼装。无动态HTML注入、外部脚本或localStorage token。
 
 | 精确函数/符号 | 职责与关键边界 |
 | --- | --- |
@@ -726,7 +729,7 @@ Bash 部分负责参数/依赖检查、创建默认临时目录、关闭网络�
 
 ## 15. `internal/desktop` 与 `internal/browser`：MyGo 窗口与系统打开
 
-### [`cmd/touko-desktop/main.go`](../cmd/touko-desktop/main.go)、[`desktop/app.go`](../internal/desktop/app.go)
+### [`apps/desktop/main.go`](../apps/desktop/main.go)、[`desktop/app.go`](../internal/desktop/app.go)
 
 | 精确符号 | 作用、输入与输出 | 副作用、错误与设计理由 |
 | --- | --- | --- |
@@ -740,6 +743,13 @@ Bash 部分负责参数/依赖检查、创建默认临时目录、关闭网络�
 
 1. 托盘与被点击的菜单项必须一直被 Go 侧引用。`mygo` 用弱引用表按 uid 找回 `*MenuItem`，若 `*Tray`/`*Menu` 被 GC 回收，菜单仍然显示、点击却完全没有反应（症状与“菜单坏了”一样）。因此包级变量持有 `trayHandle`/`trayMenuRef`。
 2. `Window.OnClose` 里无条件 `PreventDefault` 会同时阻止 `App.Quit()`：MyGo 的退出流程逐个关闭窗口，任何一个窗口拒绝就让整次退取消。隐藏窗口的逻辑必须先判断是否已在退出。
+
+### [`apps/browser/main.go`](../apps/browser/main.go)、[`internal/webserver/serve.go`](../internal/webserver/serve.go)
+
+| 精确符号 | 作用、输入与输出 | 副作用、错误与设计理由 |
+| --- | --- | --- |
+| `main` | `--state-dir`、`--port`、`--no-open`、`--version` → `webserver.Run`。 | 独立浏览器模式产物，不依赖 `internal/cli` 或 Cobra；`--version` 不打开工作区或端口。 |
+| `Run` | Options（状态目录、端口、是否打开浏览器、输出）→ 运行期错误。 | 打开并持有 `app.Service`，启动同一个 `webview.Listen` 回环 Host；成功后打印 `TOUKO Webview: ...`，浏览器打开失败仅写 stderr，继续服务；退出时等待 Host 与 Service 清理。`touko serve` 复用此入口。 |
 
 ### [`internal/browser/browser.go`](../internal/browser/browser.go)
 
@@ -762,7 +772,7 @@ Bash 部分负责参数/依赖检查、创建默认临时目录、关闭网络�
 | `r2.New`、`NewWithClient`、`app.NewCloudflareMirror` | 用调用方已解析的 workspace 凭据构造 bucket-scoped SDK client；注入 HTTP client 时复制并禁 redirect，无 AWS 默认凭据链，adapter 不自行读环境。 |
 | `r2.ValidateEndpoint`、`ValidateBucket` | 独立校验 endpoint/bucket 形状，供 `Config.Validate` 与设置保存共用，结果仍是 controlled configuration error。 |
 | `r2.(*Client).HeadObject` | HEAD 不存在时再确认 bucket；403、网络等错误不伪装成缺失。 |
-| `r2.(*Client).PutObject` | 条件单对象 PUT，保留 bytes/MIME/size/ownership metadata，再 HEAD 确认匹配。 |
+| `r2.(*Client).PutObject` | 条件 PUT，默认由客户端 HEAD 回读。对账设置 `CallerVerifies` 后只由上层回读一次，校验归属、大小、ETag、摘要和提交的 blob ID；预发布的 `TrustPutResponse` 仅确认 PUT 回执，不代表 Git 已发布。 |
 | `r2.(*Client).DeleteObject` | 幂等删除已缺失的 key，bucket/权限/网络故障仍报告。 |
 | `r2.(*Error).Error`、`Unwrap`、`ErrorCode` | 对外安全摘要；内部 cause 保留取消/超时识别，不输出 URL、XML、Authorization 或 secret。 |
 | `atomicfile.Write` | 同目录临时文件写入、chmod、sync/close 后 rename，供设置 config 与 R2 凭据的原子替换共用。 |

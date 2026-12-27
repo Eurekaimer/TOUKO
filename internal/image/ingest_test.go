@@ -66,6 +66,23 @@ func encodedPhoto(t *testing.T, format string) []byte {
 	return b.Bytes()
 }
 
+func TestLargeDecodeReservesEntireBudget(t *testing.T) {
+	release, err := AcquireDecode(t.Context(), stdimage.Config{Width: 8000, Height: 6000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if decodeSlots.TryAcquire(1) {
+		decodeSlots.Release(1)
+		t.Fatal("another frame could decode alongside a 48 MP image")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := AcquireDecode(ctx, stdimage.Config{Width: 640, Height: 480}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled decode: %v", err)
+	}
+}
+
 func TestIngestContentIdentityAndFormats(t *testing.T) {
 	for _, tc := range []struct{ format, ext, mime string }{
 		{"png", "png", "image/png"},
@@ -271,6 +288,26 @@ func TestIngestFileWithOptions(t *testing.T) {
 				t.Fatalf("left extra files: %v %v", entries, err)
 			}
 		})
+	}
+}
+
+func TestPrepareDirAndSkipDirSetup(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ingest")
+	if err := PrepareDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("prepared directory mode: %v %v", info, err)
+	}
+	source := encodedImage(t, "png")
+	result, err := IngestWithOptions(t.Context(), bytes.NewReader(source), dir, Options{SkipDirSetup: true, SkipSync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(result.TempPath)
+	if _, err := IngestWithOptions(t.Context(), bytes.NewReader(source), dir, Options{SkipDirSetup: true, ConvertWebP: true, WebPQuality: 101}); err == nil {
+		t.Fatal("invalid WebP quality accepted with a prepared directory")
 	}
 }
 

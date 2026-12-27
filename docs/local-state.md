@@ -1,5 +1,7 @@
 # Local state
 
+`add`, `edit` and `rm` persist the unpublished batch via `SaveWorkspace` without rewriting committed SQLite rows. This does not make `workspace.json` disposable: it and staged payloads are needed until publication. Importing existing repository images can also refresh the committed snapshot and therefore uses the full save path.
+
 State directory precedence: `--state-dir`, `TOUKO_HOME`, `$XDG_DATA_HOME/touko`, then `$HOME/.local/share/touko`. Unix directory permissions are 0700; database, config, durable workspace and staged files are 0600. Windows permissions follow the parent directory's ACL; keep the state directory in your private user profile. A stable `.lock` uses nonblocking OS file locking; a busy operation fails instead of deleting a supposedly stale lock.
 
 `config.json` selects a repository (`backend,branch,path,owner,name,private`) and may contain an optional `cloudflare` block (`enabled,endpoint,bucket,public_base_url`). It never stores credentials. The settings UI updates only that block: every other top-level value is kept as raw JSON, the replacement goes through a 0600 temporary file with sync/close and rename, and a disabled block keeps its target fields so toggling the mirror off and on does not discard them.

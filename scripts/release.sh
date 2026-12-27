@@ -235,6 +235,7 @@ fi
 
 echo "Building touko $version ($commit) for $goos/$goarch"
 go build -trimpath -ldflags "$common_ldflags" -o "$bundle/bin/touko$exe" ./cmd/touko
+go build -trimpath -ldflags "$common_ldflags" -o "$bundle/bin/touko-browser$exe" ./apps/browser
 
 if [[ $goos == darwin ]]; then
     app="$bundle/TOUKO.app"
@@ -243,8 +244,8 @@ if [[ $goos == darwin ]]; then
 else
     desktop="$bundle/bin/touko-desktop$exe"
 fi
-go build -trimpath -tags mygo_noinspector -ldflags "$desktop_ldflags" -o "$desktop" ./cmd/touko-desktop
-chmod 0755 "$bundle/bin/touko$exe" "$desktop"
+go build -trimpath -tags mygo_noinspector -ldflags "$desktop_ldflags" -o "$desktop" ./apps/desktop
+chmod 0755 "$bundle/bin/touko$exe" "$bundle/bin/touko-browser$exe" "$desktop"
 
 if [[ $goos == darwin ]]; then
     "$python" "$work/release-pack.py" app "$app" "$base_version" \
@@ -288,6 +289,7 @@ report_size() {
 }
 echo 'Release sizes:'
 report_size "$bundle/bin/touko$exe" "bin/touko$exe"
+report_size "$bundle/bin/touko-browser$exe" "bin/touko-browser$exe"
 if [[ $goos == darwin ]]; then
     report_size "$desktop" "TOUKO.app/Contents/MacOS/touko-desktop"
 else

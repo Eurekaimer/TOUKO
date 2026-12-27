@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Snapshot the RSS of a running touko-desktop and its app-owned process tree.
+"""Snapshot RSS and, where readable, PSS of a touko-desktop process tree.
 
 The target's executable basename must be ``touko-desktop``. Descendants are
 found by walking parent links from that one root, so unrelated WebKit processes
@@ -187,6 +187,21 @@ def _snapshot_tree(root_pid: int) -> list[ProcStat]:
     return ordered
 
 
+def _pss_kib(stat: ProcStat) -> Optional[int]:
+    """Do not turn an inaccessible, exited or replaced process into zero PSS."""
+    try:
+        with open(f"{PROC_ROOT}/{stat.pid}/smaps_rollup", "rb") as handle:
+            for line in handle:
+                if line.startswith(b"Pss:"):
+                    current = _read_stat(stat.pid)
+                    if current and current.starttime == stat.starttime:
+                        return int(line.split()[1])
+                    break
+    except OSError:
+        pass
+    return None
+
+
 def _classify(stat: ProcStat, root_pid: int) -> dict:
     name = _safe_exe_basename(stat.pid) or "unknown"
     if stat.pid == root_pid:
@@ -203,6 +218,7 @@ def _classify(stat: ProcStat, root_pid: int) -> dict:
         "name": name,
         "role": role,
         "rss_kib": stat.rss_kib,
+        "pss_kib": _pss_kib(stat),
     }
 
 
@@ -214,12 +230,19 @@ def _sample(root_pid: int, root_starttime: int) -> Sample:
     processes = [_classify(stat, root_pid) for stat in stats]
     processes.sort(key=lambda process: (process["pid"] != root_pid, process["pid"]))
 
-    aggregates = {key: {"count": 0, "rss_kib": 0} for key in CATEGORY_KEYS}
-    aggregates["tree"] = {"count": 0, "rss_kib": 0}
+    aggregates = {
+        key: {"count": 0, "rss_kib": 0, "pss_kib": 0}
+        for key in (*CATEGORY_KEYS, "tree")
+    }
     for process in processes:
         for key in (process["role"], "tree"):
-            aggregates[key]["count"] += 1
-            aggregates[key]["rss_kib"] += process["rss_kib"]
+            group = aggregates[key]
+            group["count"] += 1
+            group["rss_kib"] += process["rss_kib"]
+            if process["pss_kib"] is None:
+                group["pss_kib"] = None
+            elif group["pss_kib"] is not None:
+                group["pss_kib"] += process["pss_kib"]
 
     # A root that exits or is reused during the walk must not yield a partial row.
     _root_identity(root_pid, root_starttime)
@@ -252,7 +275,8 @@ def _print_summary(record: dict, output: str) -> None:
         f"tree={aggregates['tree']['count']} proc(s) "
         f"{aggregates['tree']['rss_kib']} KiB RSS"
     )
-    print(root_line)
+    pss = aggregates["tree"]["pss_kib"]
+    print(root_line, f"/ {pss} KiB PSS" if pss is not None else "/ PSS unavailable")
     for key in CATEGORY_KEYS:
         values = aggregates[key]
         label = key
@@ -309,7 +333,7 @@ def _nonnegative_seconds(value: str) -> float:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Snapshot Linux RSS for a touko-desktop process and every process "
+            "Snapshot Linux RSS and available PSS for a touko-desktop process and every process "
             "in its app-owned tree, appending one JSONL record per invocation."
         ),
         epilog=(
@@ -328,7 +352,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "server or CLI is alive.\n\n"
             "RSS values come from /proc/PID/stat: they are point-in-time resident "
             "set sizes, not peak memory, PSS, or USS, and shared pages are counted "
-            "in each process. With --samples N, N snapshots are taken and the one "
+            "in each process. PSS from smaps_rollup apportions shared pages; "
+            "an incomplete PSS sum is null. With --samples N, the snapshot "
             "with the highest tree RSS is recorded; tree_rss_kib_observed lists "
             "every total for reference. This does not establish a true peak.\n\n"
             "Linux only. No application endpoint, window, state directory, or "
@@ -379,6 +404,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "selected_sample": selected_index + 1,
             "selection": "max_tree_rss",
             "tree_rss_kib_observed": [sample.tree_rss_kib for sample in samples],
+            "tree_pss_kib_observed": [sample.aggregates["tree"]["pss_kib"] for sample in samples],
             "processes": selected.processes,
             "aggregates": selected.aggregates,
         }

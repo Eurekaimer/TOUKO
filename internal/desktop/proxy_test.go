@@ -45,7 +45,8 @@ func TestInheritGitProxy(t *testing.T) {
 			if err := exec.Command("git", "config", "--global", "http.proxy", tc.raw).Run(); err != nil {
 				t.Fatal(err)
 			}
-			inheritGitProxy()
+			apply := startGitProxy()
+			apply()
 			for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
 				if got := os.Getenv(key); got != tc.want {
 					t.Errorf("%s = %q, want %q", key, got, tc.want)

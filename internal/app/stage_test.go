@@ -7,8 +7,10 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -165,6 +167,47 @@ func TestBatchFailureAndCommittedTransitions(t *testing.T) {
 		t.Fatal(views, err)
 	}
 }
+
+type sharedTestReader struct {
+	data    []byte
+	pos     int
+	active  atomic.Int32
+	overlap atomic.Bool
+}
+
+func (r *sharedTestReader) Read(p []byte) (int, error) {
+	if r.active.Add(1) > 1 {
+		r.overlap.Store(true)
+	}
+	defer r.active.Add(-1)
+	time.Sleep(time.Millisecond)
+	if r.pos >= len(r.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[r.pos:])
+	r.pos += n
+	return n, nil
+}
+
+func TestAddBatchSharedReaderStaysSequential(t *testing.T) {
+	s, ctx := newStagedApp(t)
+	shared := &sharedTestReader{data: pngBytes(t)}
+	_, err := s.Add(ctx, []Input{
+		{Reader: shared, Name: "a.png"},
+		{Reader: shared, Name: "b.png"},
+	}, AddOptions{Namespace: "blog"})
+	if err == nil {
+		t.Fatal("shared reader supplied two images without an error")
+	}
+	if shared.overlap.Load() {
+		t.Fatal("shared reader was consumed concurrently")
+	}
+	st, loadErr := s.Store.Load(ctx)
+	if loadErr != nil || len(st.Changes) != 0 {
+		t.Fatalf("failed batch staged changes: %v %v", st.Changes, loadErr)
+	}
+}
+
 func TestLocalOperationLock(t *testing.T) {
 	s, ctx := newStagedApp(t)
 	unlock, err := s.Lock(ctx)

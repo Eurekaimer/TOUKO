@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 
 	"github.com/Eurekaimer/TOUKO/internal/domain"
@@ -155,6 +156,16 @@ func corrupt(format string, args ...any) error {
 }
 
 func (s *Store) Load(ctx context.Context) (State, error) {
+	return s.load(ctx, nil)
+}
+
+// LoadForPreview projects a single committed row from the same transaction
+// as Load. The returned state is read-only and must never be saved.
+func (s *Store) LoadForPreview(ctx context.Context, id domain.AssetID) (State, error) {
+	return s.load(ctx, &id)
+}
+
+func (s *Store) load(ctx context.Context, only *domain.AssetID) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state, err := LoadWorkspace(ctx, s.dir)
@@ -186,8 +197,17 @@ func (s *Store) Load(ctx context.Context) (State, error) {
 			return State{}, corrupt("cache repository identity differs from durable workspace")
 		}
 	}
-	if err := loadAssets(ctx, tx, &state); err != nil {
+	if err := loadAssets(ctx, tx, &state, only); err != nil {
 		return State{}, err
+	}
+	// Old indexes without blob IDs need the full placement set so one Git
+	// tree scan can populate the legacy preview cache for the entire gallery.
+	if only != nil && state.ImageBlobs[*only] == "" {
+		if _, committed := state.Assets[*only]; committed {
+			if err := loadAssets(ctx, tx, &state, nil); err != nil {
+				return State{}, err
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return State{}, err
@@ -195,33 +215,92 @@ func (s *Store) Load(ctx context.Context) (State, error) {
 	return state, nil
 }
 
-func loadAssets(ctx context.Context, tx *sql.Tx, state *State) error {
-	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.metadata, b.blob FROM assets a
-LEFT JOIN image_blobs b ON b.asset_id = a.id AND b.tree = ?`, state.Tree)
+func loadAssets(ctx context.Context, tx *sql.Tx, state *State, only *domain.AssetID) error {
+	const query = `SELECT a.id, a.metadata, b.blob FROM assets a
+LEFT JOIN image_blobs b ON b.asset_id = a.id AND b.tree = ?`
+	var rows *sql.Rows
+	var err error
+	if only == nil {
+		rows, err = tx.QueryContext(ctx, query, state.Tree)
+	} else {
+		rows, err = tx.QueryContext(ctx, query+" WHERE a.id = ?", state.Tree, only.String())
+	}
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	var batch []assetRow
+	var size int
 	for rows.Next() {
-		var id string
-		var metadata []byte
-		var blob sql.NullString
-		if err := rows.Scan(&id, &metadata, &blob); err != nil {
+		var row assetRow
+		if err := rows.Scan(&row.id, &row.metadata, &row.blob); err != nil {
 			return err
 		}
-		a, err := repository.DecodeAsset(metadata, id+".json")
-		if err != nil {
-			return err
-		}
-		state.Assets[a.ID] = a
-		if blob.Valid {
-			if state.ImageBlobs == nil {
-				state.ImageBlobs = make(map[domain.AssetID]repository.BlobID, len(state.Assets))
+		batch = append(batch, row)
+		size += len(row.metadata)
+		if len(batch) == 256 || size >= 1<<20 {
+			if err := decodeRows(state, batch); err != nil {
+				return err
 			}
-			state.ImageBlobs[a.ID] = repository.BlobID(blob.String)
+			clear(batch)
+			batch, size = batch[:0], 0
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return decodeRows(state, batch)
+}
+
+type assetRow struct {
+	id       string
+	metadata []byte
+	blob     sql.NullString
+	asset    domain.Asset
+	err      error
+}
+
+// SQLite owns one cursor. Decode bounded groups away from that cursor, then
+// update the maps in scan order, preserving the first validation error.
+func decodeRows(state *State, rows []assetRow) error {
+	var wg sync.WaitGroup
+	workers := min(runtime.GOMAXPROCS(0), 4, 1+len(rows)/32)
+	decode := func(group []assetRow) {
+		for i := range group {
+			row := &group[i]
+			row.asset, row.err = repository.DecodeAsset(row.metadata, row.id+".json")
+			if row.err != nil {
+				return
+			}
+		}
+	}
+	for n := 1; n < workers; n++ {
+		wg.Go(func() { decode(rows[(n-1)*len(rows)/workers : n*len(rows)/workers]) })
+	}
+	decode(rows[(workers-1)*len(rows)/workers:])
+	wg.Wait()
+	for i := range rows {
+		row := &rows[i]
+		if row.err != nil {
+			return row.err
+		}
+		state.Assets[row.asset.ID] = row.asset
+		if row.blob.Valid {
+			if state.ImageBlobs == nil {
+				state.ImageBlobs = make(map[domain.AssetID]repository.BlobID, len(rows))
+			}
+			state.ImageBlobs[row.asset.ID] = repository.BlobID(row.blob.String)
+		}
+	}
+	return nil
+}
+
+// SaveWorkspace persists an operation that changed only unpublished work.
+// The caller holds the workspace lock from Load through this atomic rename.
+func (s *Store) SaveWorkspace(ctx context.Context, state State) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return saveWorkspace(ctx, s.dir, state)
 }
 
 func (s *Store) Save(ctx context.Context, state State) error {
@@ -249,6 +328,11 @@ func (s *Store) Save(ctx context.Context, state State) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM assets"); err != nil {
 		return err
 	}
+	insert, err := tx.PrepareContext(ctx, "INSERT INTO assets (id, metadata) VALUES (?, ?)")
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
 	for id, a := range state.Assets {
 		if id != a.ID {
 			return corrupt("asset map key differs from metadata ID")
@@ -257,7 +341,7 @@ func (s *Store) Save(ctx context.Context, state State) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO assets (id, metadata) VALUES (?, ?)", id.String(), metadata); err != nil {
+		if _, err := insert.ExecContext(ctx, id.String(), metadata); err != nil {
 			return err
 		}
 	}

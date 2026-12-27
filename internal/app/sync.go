@@ -48,6 +48,10 @@ func (s *Service) syncLocked(ctx context.Context, r repository.Git) (SyncResult,
 	if err != nil {
 		return SyncResult{}, err
 	}
+	return s.syncStateLocked(ctx, r, st)
+}
+
+func (s *Service) syncStateLocked(ctx context.Context, r repository.Git, st index.State) (SyncResult, error) {
 	if st.Publication != nil {
 		return s.recoverPublication(ctx, r, st, false)
 	}

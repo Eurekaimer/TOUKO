@@ -9,37 +9,56 @@ import (
 	"time"
 )
 
-// inheritGitProxy copies an unauthenticated user-level Git http.proxy into the
-// desktop process environment when GUI launchers omit shell proxy variables.
-// Loopback addresses are always excluded via NO_PROXY so the embedded MyGo
-// WebView talks directly to TOUKO's local HTTP host.
-func inheritGitProxy() {
-	for _, name := range []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"} {
+var proxyEnvironment = [...]string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"}
+
+func hasProxyEnvironment() bool {
+	for _, name := range proxyEnvironment {
 		if os.Getenv(name) != "" {
-			ensureLoopbackNoProxy()
-			return
+			return true
 		}
 	}
+	return false
+}
+
+// Start the lookup while opening SQLite. Apply the result once, before the
+// HTTP host can make a request and cache its proxy environment.
+func startGitProxy() func() {
+	if hasProxyEnvironment() {
+		return ensureLoopbackNoProxy
+	}
+	found := make(chan string, 1)
+	go func() { found <- readGitProxy() }()
+	return func() { applyGitProxy(<-found) }
+}
+
+func readGitProxy() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "git", "config", "--global", "--get", "http.proxy").Output()
 	if err != nil {
-		return
+		return ""
 	}
 	raw := strings.TrimSpace(string(out))
 	if raw == "" || strings.ContainsAny(raw, "\r\n\x00") {
-		return
+		return ""
 	}
 	if !strings.Contains(raw, "://") {
 		raw = "http://" + raw
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Hostname() == "" || parsed.User != nil {
-		return
+		return ""
 	}
 	switch parsed.Scheme {
 	case "http", "https", "socks5", "socks5h":
 	default:
+		return ""
+	}
+	return raw
+}
+
+func applyGitProxy(raw string) {
+	if raw == "" {
 		return
 	}
 	_ = os.Setenv("HTTP_PROXY", raw)

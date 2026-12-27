@@ -32,10 +32,10 @@ func noisyImage(w, h int) *image.RGBA {
 
 func withSmallThumbnailThreshold(t *testing.T) {
 	t.Helper()
-	oldBytes, oldWebP, oldSide := thumbnailMinBytes, thumbnailWebPMinBytes, thumbnailMinSide
-	thumbnailMinBytes, thumbnailWebPMinBytes, thumbnailMinSide = 48<<10, 48<<10, thumbSide
+	oldBytes, oldWebP, oldSide, oldPixels := thumbnailMinBytes, thumbnailWebPMinBytes, thumbnailMinSide, thumbnailMinPixels
+	thumbnailMinBytes, thumbnailWebPMinBytes, thumbnailMinSide, thumbnailMinPixels = 48<<10, 48<<10, thumbSide, 1<<60
 	t.Cleanup(func() {
-		thumbnailMinBytes, thumbnailWebPMinBytes, thumbnailMinSide = oldBytes, oldWebP, oldSide
+		thumbnailMinBytes, thumbnailWebPMinBytes, thumbnailMinSide, thumbnailMinPixels = oldBytes, oldWebP, oldSide, oldPixels
 	})
 }
 
@@ -167,6 +167,38 @@ func TestThumbnailStagedFormatsAndFallback(t *testing.T) {
 				t.Fatalf("portrait %+v %v", cfg, err)
 			}
 		})
+	}
+}
+
+func TestThumbnailHighResolutionSmallFile(t *testing.T) {
+	oldPixels := thumbnailMinPixels
+	thumbnailMinPixels = 1_000_000
+	t.Cleanup(func() { thumbnailMinPixels = oldPixels })
+	f := newFixture(t)
+	f.setup()
+	flat := image.NewRGBA(image.Rect(0, 0, 2000, 1500))
+	for i := 3; i < len(flat.Pix); i += 4 {
+		flat.Pix[i] = 255
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, flat); err != nil {
+		t.Fatal(err)
+	}
+	if int64(buf.Len()) >= thumbnailMinBytes {
+		t.Fatalf("fixture is not a small file: %d bytes", buf.Len())
+	}
+	asset := uploadImage(t, f, buf.Bytes(), nil).Asset
+	path := "/api/assets/" + asset.ID.String() + "/image"
+	if original := f.request("GET", path, nil, 200); !bytes.Equal(original.Body.Bytes(), buf.Bytes()) {
+		t.Fatal("thumbnail replaced original")
+	}
+	out := f.request("GET", path+"?variant=thumb", nil, 200)
+	if out.Header().Get("Content-Type") != "image/webp" {
+		t.Fatalf("high-resolution card image was not thumbnailed: %v", out.Header())
+	}
+	cfg, err := webp.DecodeConfig(bytes.NewReader(out.Body.Bytes()))
+	if err != nil || cfg.Width != 480 || cfg.Height != 360 {
+		t.Fatalf("thumbnail dimensions %+v %v", cfg, err)
 	}
 }
 
